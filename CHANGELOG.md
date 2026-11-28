@@ -1,5 +1,13 @@
 # Changelog
 
+## [4.3.13] - 2026-11-28
+
+### Fixed
+- iPhone/iPad apps installed on an Apple silicon Mac (for example UniFi, UniFi Access and
+  WiFiman) no longer make every backup incomplete with "No such file or directory". They have
+  no `Contents` folder, only a `Wrapper` and a `WrappedBundle` link; they are now listed as apps
+  to reinstall from the App Store, with their real identifier and version.
+
 ## [4.3.10] - 2026-11-05
 
 ### Fixed

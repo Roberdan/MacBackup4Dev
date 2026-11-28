@@ -131,6 +131,19 @@ enum AppInventory {
                             out.entries.append(entry)
                             continue
                         }
+                        if isWrappedMobileApp(app) {
+                            if let info = mobileInfo(app), let identifier = info["CFBundleIdentifier"] as? String,
+                               safeComponent(identifier) {
+                                entry.bundleID = identifier
+                                entry.name = info["CFBundleDisplayName"] as? String ?? info["CFBundleName"] as? String ?? entry.name
+                                entry.version = info["CFBundleShortVersionString"] as? String ?? ""
+                                entry.build = info["CFBundleVersion"] as? String ?? ""
+                            }
+                            entry.state = .installer
+                            entry.reason = "App per iPhone/iPad: reinstallala dall'App Store con il tuo account."
+                            out.entries.append(entry)
+                            continue
+                        }
                         let info = try self.info(app)
                         guard let identifier = info["CFBundleIdentifier"] as? String, safeComponent(identifier) else {
                             throw failure("Identificativo dell'app mancante o non valido.")
@@ -179,6 +192,27 @@ enum AppInventory {
             }
         }
         return out
+    }
+
+    /// iPhone/iPad apps installed on Apple silicon have no `Contents`: only a `Wrapper`
+    /// folder and a `WrappedBundle` link. They come back from the App Store, never from a copy.
+    static func isWrappedMobileApp(_ app: URL) -> Bool {
+        guard !exists(app.appendingPathComponent("Contents")),
+              exists(app.appendingPathComponent("WrappedBundle")),
+              let wrapper = try? metadata(app.appendingPathComponent("Wrapper")) else { return false }
+        return wrapper.st_mode & S_IFMT == S_IFDIR
+    }
+
+    static func mobileInfo(_ app: URL) -> [String: Any]? {
+        let wrapper = app.appendingPathComponent("Wrapper")
+        guard let inner = try? FileManager.default.contentsOfDirectory(atPath: wrapper.path)
+            .sorted().first(where: { $0.lowercased().hasSuffix(".app") && safeComponent($0) }) else { return nil }
+        let relative = "Wrapper/" + inner + "/Info.plist"
+        let file = app.appendingPathComponent(relative)
+        guard !SelectiveRestore.crossesLink(relative, root: app.path),
+              let value = try? metadata(file), value.st_mode & S_IFMT == S_IFREG,
+              let data = try? Data(contentsOf: file) else { return nil }
+        return (try? PropertyListSerialization.propertyList(from: data, format: nil)) as? [String: Any]
     }
 
     static func safeComponent(_ name: String) -> Bool {
