@@ -289,6 +289,22 @@ final class RealRunTests {
         try expect(result.manifest.complete, "snapshot complete: \(result.manifest.incompleteReasons)")
     }
 
+    /// Repositories in an iCloud Documents folder whose objects were evicted: git fails with
+    /// EDEADLK. That is a warning (iCloud holds them), any other git failure stays an error.
+    func test_cloudOnlyGitObjectsAreAWarning() throws {
+        let box = try safety.makeSandbox(); defer { safety.cleanup(box) }
+        let repo = URL(fileURLWithPath: box.home + "/Documents/app")
+        let pack = repo.path + "/.git/objects/pack/pack-1.pack"
+        try safety.write("x", to: pack)
+        let deadlock = "fatal: mmap failed: Resource deadlock avoided\nerror: pack-objects died"
+        try expect(GitSafety.cloudOnlyFailure(stderr: deadlock, repository: repo, isCloudOnly: { $0 == pack }),
+                   "evicted pack file + EDEADLK = only in iCloud")
+        try expect(!GitSafety.cloudOnlyFailure(stderr: deadlock, repository: repo, isCloudOnly: { _ in false }),
+                   "EDEADLK with every object on the Mac stays an error")
+        try expect(!GitSafety.cloudOnlyFailure(stderr: "fatal: bad object", repository: repo, isCloudOnly: { _ in true }),
+                   "another failure stays an error even in iCloud")
+    }
+
     /// A WAL database is copied (read-only open used to fail with "unable to open").
     func test_walDatabaseIsCopied() throws {
         guard let sqlite = DatabaseDumps.sqlite3 else { return }

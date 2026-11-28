@@ -1,5 +1,14 @@
 # Changelog
 
+## [4.3.14] - 2026-11-28
+
+### Fixed
+- A git repository in an iCloud Documents folder whose files iCloud has removed from the Mac
+  no longer makes the backup incomplete ("mmap failed: Resource deadlock avoided"). macOS
+  refuses to download a cloud-only file for git's memory maps; those commits are in iCloud like
+  every other evicted file the copy skips. The repository gets a warning suggesting "Keep
+  Downloaded"; nothing is downloaded. Any other git failure is still an error.
+
 ## [4.3.13] - 2026-11-28
 
 ### Fixed
