@@ -97,7 +97,8 @@ enum GitSafety {
 
     /// Record the repository and bundle every commit not reachable from a remote default branch.
     static func capture(repository: URL, home: String, into directory: URL,
-                        previous: (record: GitRepoRecord, directory: URL)? = nil) -> GitRepoRecord {
+                        previous: (record: GitRepoRecord, directory: URL)? = nil,
+                        isCloudOnly: (String) -> Bool = CoverageAuditor.isCloudOnly) -> GitRepoRecord {
         // /var is /private/var on macOS: compare real paths, or a repo looks outside the home.
         let realHome = FileScanner.realPath(home)
         let realRepo = FileScanner.realPath(repository.path)
@@ -116,6 +117,11 @@ enum GitSafety {
         }
         func fail(_ what: String, _ r: Shell.Result) -> GitRepoRecord {
             var copy = record
+            if cloudOnlyFailure(stderr: r.stderr, repository: repository, isCloudOnly: isCloudOnly) {
+                copy.warnings = (copy.warnings ?? []) + [cloudOnlyWarning]
+                Log.warn("Git: \(rel): \(cloudOnlyWarning)")
+                return copy
+            }
             copy.error = "\(what): " + String(r.stderr.trimmingCharacters(in: .whitespacesAndNewlines).prefix(200))
             return copy
         }
@@ -234,6 +240,25 @@ enum GitSafety {
         }
         record.bundle = name
         return record
+    }
+
+    static let cloudOnlyWarning = "commit non pubblicati solo su iCloud: i file del repository non sono "
+        + "scaricati su questo Mac, li conserva iCloud. Per salvarli anche nel backup scegli "
+        + "«Mantieni scaricato» sulla cartella nel Finder"
+
+    /// git maps its object files into memory, and macOS refuses to download a cloud-only file
+    /// for a memory map: EDEADLK, "Resource deadlock avoided" (2026-11-28, repositories in an
+    /// iCloud Documents folder). Those commits are in iCloud like every other evicted file the
+    /// copy skips, so it is a warning, not a lost commit. lstat only: nothing is downloaded.
+    static func cloudOnlyFailure(stderr: String, repository: URL,
+                                 isCloudOnly: (String) -> Bool) -> Bool {
+        guard stderr.contains(String(cString: strerror(EDEADLK))) else { return false }
+        let objects = repository.appendingPathComponent(".git/objects").path
+        if isCloudOnly(objects) { return true }
+        let folders = ["pack"] + (0..<256).map { String(format: "%02x", $0) }
+        if folders.contains(where: { isCloudOnly(objects + "/" + $0) }) { return true }
+        let packs = (try? FileManager.default.contentsOfDirectory(atPath: objects + "/pack")) ?? []
+        return packs.contains { isCloudOnly(objects + "/pack/" + $0) }
     }
 
     /// Readable and collision-free: `a b` and `a_b` get different names.

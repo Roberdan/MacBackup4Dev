@@ -218,6 +218,7 @@ struct TestRunner {
             ("Review.R2.longOutput", review2.test_longOutputIsComplete),
             ("Review.R3.bundleHardLinked", review2.test_unchangedBundleIsHardLinked),
             ("RealRun.objectlessGit", realRun.test_objectlessGitIsAWarning),
+            ("RealRun.cloudOnlyGit", realRun.test_cloudOnlyGitObjectsAreAWarning),
             ("RealRun.walDatabase", realRun.test_walDatabaseIsCopied),
             ("Coverage.noNoise", coverageNoise.test_noSecretsParkedCopiesOrToolDatabases),
             ("Picker.configuredFoldersSurvive", picker.test_configuredFoldersSurviveThePicker),
