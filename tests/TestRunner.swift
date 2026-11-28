@@ -128,6 +128,7 @@ struct TestRunner {
             ("Applications.symlinkPermissionsUmask", appBundles.test_symlinkPermissionsDoNotDependOnUmask),
             ("Applications.discoveryDedupAndSourceSafety", appBundles.test_newAppsAndDedupNeverChangeSources),
             ("Applications.nonPortableAndLinks", appBundles.test_nonPortableAppsAreExplicitAndLinksAreNotFollowed),
+            ("Applications.wrappedMobileApp", appBundles.test_wrappedMobileAppNeedsAppStoreAndKeepsSnapshotComplete),
             ("Applications.externalLauncher", appBundles.test_externalMainExecutableIsListedAsNotSelfContainedNotAnError),
             ("Applications.excludedAppData", appBundles.test_dataOfExcludedAppsIsNotARequestThePickerCannotMeet),
             ("Applications.dataToChoose", appBundles.test_onlyDataThatCanStillBeChosenIsCounted),

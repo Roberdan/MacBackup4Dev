@@ -225,6 +225,30 @@ struct AppBundleTests {
         try expectEqual(try String(contentsOf: external.appendingPathComponent("secret"), encoding: .utf8), "do not copy", "external source untouched")
     }
 
+    /// iPhone/iPad apps on Apple silicon (UniFi, WiFiman) have only `Wrapper/` and a
+    /// `WrappedBundle` link: before 4.3.13 they failed every backup with "No such file".
+    func test_wrappedMobileAppNeedsAppStoreAndKeepsSnapshotComplete() throws {
+        let f = try AppTestFixture(); defer { f.cleanup() }
+        let fm = FileManager.default
+        let app = f.roots[0].url.appendingPathComponent("UniFi.app")
+        let inner = app.appendingPathComponent("Wrapper/UniFi.app")
+        try fm.createDirectory(at: inner, withIntermediateDirectories: true)
+        try PropertyListSerialization.data(fromPropertyList: ["CFBundleIdentifier": "com.ubnt.unifi",
+                                                             "CFBundleDisplayName": "UniFi",
+                                                             "CFBundleShortVersionString": "10.1"],
+                                           format: .xml, options: 0)
+            .write(to: inner.appendingPathComponent("Info.plist"))
+        try fm.createSymbolicLink(atPath: app.path + "/WrappedBundle", withDestinationPath: "Wrapper/UniFi.app")
+        try f.app()
+        let result = try f.backup()
+        try expect(result.manifest.complete, "an iPhone app must not make the snapshot incomplete")
+        let entry = try AppCapture.read(from: result.snapshot)!.entries.first { $0.relativePath == "UniFi.app" }
+        try expectEqual(entry?.state, .installer, "iPhone app is reinstalled from the App Store")
+        try expectEqual(entry?.bundleID, "com.ubnt.unifi", "identity read from the wrapped bundle")
+        try expect(!fm.fileExists(atPath: result.snapshot.path + "/_rustymacbackup/applications/system/UniFi.app"),
+                   "no copy attempted")
+    }
+
     /// A launcher whose only executable is a link to a tool installed elsewhere (Claude Code's
     /// URL handler) cannot be copied or verified on its own: macOS rejects its signature.
     func test_externalMainExecutableIsListedAsNotSelfContainedNotAnError() throws {
