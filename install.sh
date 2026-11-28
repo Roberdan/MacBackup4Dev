@@ -23,11 +23,17 @@ if [ ! -d "$BUILD_PATH" ]; then
     exit 1
 fi
 
-# Kill running instance
-PID=$(pgrep -f "$APP_NAME.app/Contents/MacOS/$APP_NAME" 2>/dev/null || true)
-if [ -n "$PID" ]; then
+# Never replace the app under a running backup: a scheduled run would be killed mid-snapshot.
+if pgrep -f "$APP_NAME.app/Contents/MacOS/$APP_NAME (backup|restore|new-mac)" >/dev/null 2>&1; then
+    echo "❌ C'è un backup o un ripristino in corso: riprova quando è finito."
+    exit 1
+fi
+
+# Close the menu bar app (pgrep may list more than one copy: kill each)
+PIDS=$(pgrep -f "$APP_NAME.app/Contents/MacOS/$APP_NAME\$" 2>/dev/null || true)
+if [ -n "$PIDS" ]; then
     echo "  Chiudo $APP_NAME..."
-    kill "$PID" 2>/dev/null || true
+    for PID in $PIDS; do kill "$PID" 2>/dev/null || true; done
     sleep 1
 fi
 
