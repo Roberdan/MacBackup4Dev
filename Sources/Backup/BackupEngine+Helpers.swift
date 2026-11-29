@@ -130,7 +130,7 @@ extension BackupEngine {
                 return .skipped(path: entry.relativePath, reason: reason)
             }
         } catch {
-            return .error(path: entry.relativePath, error: error)
+            return deletedDuringBackup(entry) ?? .error(path: entry.relativePath, error: error)
         }
 
         let fm = FileManager.default
@@ -160,6 +160,7 @@ extension BackupEngine {
             return try copy()
         } catch {
             directories.invalidate(destDir)
+            if let gone = deletedDuringBackup(entry) { return gone }
             guard !fm.fileExists(atPath: destDir) else {
                 return .error(path: entry.relativePath, error: error)
             }
@@ -168,9 +169,23 @@ extension BackupEngine {
                 return try copy()
             } catch {
                 directories.invalidate(destDir)
-                return .error(path: entry.relativePath, error: error)
+                return deletedDuringBackup(entry) ?? .error(path: entry.relativePath, error: error)
             }
         }
+    }
+
+    static let deletedDuringBackupReason = "cancellato durante il backup"
+
+    /// Deleted between the scan and its copy (2026-11-29: a git branch removed by another
+    /// program): nothing is left to save, so it is recorded, not an error. A file iCloud moved
+    /// off the Mac leaves its `.<name>.icloud` placeholder: that one stays an error.
+    static func deletedDuringBackup(_ entry: FileEntry) -> FileResult? {
+        var info = stat()
+        guard lstat(entry.absolutePath, &info) != 0, errno == ENOENT else { return nil }
+        let url = URL(fileURLWithPath: entry.absolutePath)
+        let placeholder = url.deletingLastPathComponent().appendingPathComponent("." + url.lastPathComponent + ".icloud").path
+        guard lstat(placeholder, &info) != 0 else { return nil }
+        return .skipped(path: entry.relativePath, reason: deletedDuringBackupReason)
     }
 
     static func processResult(_ result: FileResult, stats: inout BackupStats,

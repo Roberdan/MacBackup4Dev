@@ -109,8 +109,26 @@ final class BackupOptimizationTests {
             done.signal()
         }
         try expect(done.wait(timeout: .now() + 10) == .success, "failed copy finishes")
-        guard let failure = result.value, case .error = failure else {
-            throw TestFailure.failed("a file deleted before copy remains a reported error")
+        // Deleted between scan and copy: nothing left to save, recorded with its reason (4.4.1).
+        guard let gone = result.value, case .skipped(_, let reason) = gone,
+              reason == BackupEngine.deletedDuringBackupReason else {
+            throw TestFailure.failed("a file deleted before its copy is recorded, not an error: \(String(describing: result.value))")
+        }
+        try expect(!gone.savedFile, "a deleted file is not a source lost after a successful save")
+        // Moved to iCloud (its placeholder is there): still an error, the data is not on the Mac.
+        try SafetyTests().write("", to: box.home + "/.evicted.txt.icloud")
+        let evicted = ResultBox<FileResult>()
+        let second = DispatchSemaphore(value: 0)
+        Task {
+            evicted.value = await BackupEngine.processFile(
+                entry: FileEntry(relativePath: "evicted.txt", absolutePath: box.home + "/evicted.txt",
+                                 size: 1, mtime: Date()),
+                destFile: box.dest + "/evicted.txt", prevFile: nil)
+            second.signal()
+        }
+        try expect(second.wait(timeout: .now() + 10) == .success, "second copy finishes")
+        guard let failure = evicted.value, case .error = failure else {
+            throw TestFailure.failed("a file iCloud moved off the Mac remains a reported error")
         }
         try expect(!failure.savedFile, "a failed copy is not a source lost after a successful save")
         var stats = BackupStats()
