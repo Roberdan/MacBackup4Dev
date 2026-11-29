@@ -289,20 +289,25 @@ final class RealRunTests {
         try expect(result.manifest.complete, "snapshot complete: \(result.manifest.incompleteReasons)")
     }
 
-    /// Repositories in an iCloud Documents folder whose objects were evicted: git fails with
-    /// EDEADLK. That is a warning (iCloud holds them), any other git failure stays an error.
-    func test_cloudOnlyGitObjectsAreAWarning() throws {
+    /// Repositories in iCloud Documents with no remote (2026-11-28): git fails with EDEADLK on
+    /// evicted object files. Those files are found by lstat (loose objects included) and
+    /// fetched before one retry; any other failure is not mistaken for it.
+    func test_cloudOnlyGitObjectsAreFoundForDownload() throws {
         let box = try safety.makeSandbox(); defer { safety.cleanup(box) }
         let repo = URL(fileURLWithPath: box.home + "/Documents/app")
-        let pack = repo.path + "/.git/objects/pack/pack-1.pack"
-        try safety.write("x", to: pack)
-        let deadlock = "fatal: mmap failed: Resource deadlock avoided\nerror: pack-objects died"
-        try expect(GitSafety.cloudOnlyFailure(stderr: deadlock, repository: repo, isCloudOnly: { $0 == pack }),
-                   "evicted pack file + EDEADLK = only in iCloud")
-        try expect(!GitSafety.cloudOnlyFailure(stderr: deadlock, repository: repo, isCloudOnly: { _ in false }),
-                   "EDEADLK with every object on the Mac stays an error")
-        try expect(!GitSafety.cloudOnlyFailure(stderr: "fatal: bad object", repository: repo, isCloudOnly: { _ in true }),
-                   "another failure stays an error even in iCloud")
+        let objects = repo.path + "/.git/objects"
+        try safety.write("x", to: objects + "/pack/pack-1.pack")
+        try safety.write("x", to: objects + "/ab/cdef01")
+        try safety.write("x", to: objects + "/ab/cdef02")
+        let evicted: Set = [objects + "/ab/cdef02", objects + "/pack/pack-1.pack"]
+        try expectEqual(GitSafety.cloudOnlyObjects(repo, isCloudOnly: { evicted.contains($0) }).sorted(),
+                        evicted.sorted(), "evicted loose objects and packs are both found")
+        try expectEqual(GitSafety.cloudOnlyObjects(repo, isCloudOnly: { $0 == objects + "/ab" }),
+                        [objects + "/ab"], "a cloud-only folder is returned whole, not listed")
+        try expect(GitSafety.isCloudDeadlock("fatal: mmap failed: Resource deadlock avoided"), "EDEADLK recognized")
+        try expect(!GitSafety.isCloudDeadlock("fatal: bad object"), "another failure is not")
+        try expect(GitSafety.download(objects + "/ab/cdef01"), "reading a local file succeeds and changes nothing")
+        try expectEqual(try String(contentsOfFile: objects + "/ab/cdef01", encoding: .utf8), "x", "content untouched")
     }
 
     /// A WAL database is copied (read-only open used to fail with "unable to open").
