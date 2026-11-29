@@ -1,5 +1,14 @@
 # Changelog
 
+## [4.3.15] - 2026-11-29
+
+### Fixed
+- Unpublished commits of a repository in an iCloud Documents folder are saved again when iCloud
+  has removed some of its files from the Mac. git cannot download them by itself
+  ("mmap failed: Resource deadlock avoided"); the backup now downloads only those object files
+  and retries once. The 4.3.14 warning is gone: the repositories involved had no remote, so
+  their commits had no other copy. Any failure left after the retry is still an error.
+
 ## [4.3.14] - 2026-11-28
 
 ### Fixed

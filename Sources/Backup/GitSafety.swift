@@ -112,16 +112,20 @@ enum GitSafety {
         }
         let path = repository.path
         // English messages: "The bundle requires…" is parsed below (git ships translations).
+        // git maps object files into memory and macOS will not download a cloud-only file for
+        // a memory map (EDEADLK). Those files are fetched once, then the command is retried.
+        var fetchedCloudObjects = false
         func g(_ args: [String], timeout: TimeInterval = 120) -> Shell.Result {
-            Shell.run(git, ["-C", path] + args, timeout: timeout, environment: ["LC_ALL": "C"])
+            let r = Shell.run(git, ["-C", path] + args, timeout: timeout, environment: ["LC_ALL": "C"])
+            guard !r.ok, !fetchedCloudObjects, isCloudDeadlock(r.stderr) else { return r }
+            fetchedCloudObjects = true
+            let evicted = cloudOnlyObjects(repository, isCloudOnly: isCloudOnly)
+            let fetched = evicted.filter(download).count
+            Log.info("Git: \(rel): \(evicted.count) file solo su iCloud, \(fetched) riscaricati; riprovo")
+            return Shell.run(git, ["-C", path] + args, timeout: timeout, environment: ["LC_ALL": "C"])
         }
         func fail(_ what: String, _ r: Shell.Result) -> GitRepoRecord {
             var copy = record
-            if cloudOnlyFailure(stderr: r.stderr, repository: repository, isCloudOnly: isCloudOnly) {
-                copy.warnings = (copy.warnings ?? []) + [cloudOnlyWarning]
-                Log.warn("Git: \(rel): \(cloudOnlyWarning)")
-                return copy
-            }
             copy.error = "\(what): " + String(r.stderr.trimmingCharacters(in: .whitespacesAndNewlines).prefix(200))
             return copy
         }
@@ -242,23 +246,46 @@ enum GitSafety {
         return record
     }
 
-    static let cloudOnlyWarning = "commit non pubblicati solo su iCloud: i file del repository non sono "
-        + "scaricati su questo Mac, li conserva iCloud. Per salvarli anche nel backup scegli "
-        + "«Mantieni scaricato» sulla cartella nel Finder"
+    /// "Resource deadlock avoided": what git's mmap gets for a file iCloud removed from the Mac
+    /// (2026-11-28, repositories in iCloud Documents with no remote: their only other copy).
+    static func isCloudDeadlock(_ stderr: String) -> Bool {
+        stderr.contains(String(cString: strerror(EDEADLK)))
+    }
 
-    /// git maps its object files into memory, and macOS refuses to download a cloud-only file
-    /// for a memory map: EDEADLK, "Resource deadlock avoided" (2026-11-28, repositories in an
-    /// iCloud Documents folder). Those commits are in iCloud like every other evicted file the
-    /// copy skips, so it is a warning, not a lost commit. lstat only: nothing is downloaded.
-    static func cloudOnlyFailure(stderr: String, repository: URL,
-                                 isCloudOnly: (String) -> Bool) -> Bool {
-        guard stderr.contains(String(cString: strerror(EDEADLK))) else { return false }
+    /// Every cloud-only entry of the repository's object store (lstat: listing a folder that is
+    /// on the Mac downloads nothing). A cloud-only folder is returned whole.
+    static func cloudOnlyObjects(_ repository: URL, isCloudOnly: (String) -> Bool) -> [String] {
         let objects = repository.appendingPathComponent(".git/objects").path
-        if isCloudOnly(objects) { return true }
-        let folders = ["pack"] + (0..<256).map { String(format: "%02x", $0) }
-        if folders.contains(where: { isCloudOnly(objects + "/" + $0) }) { return true }
-        let packs = (try? FileManager.default.contentsOfDirectory(atPath: objects + "/pack")) ?? []
-        return packs.contains { isCloudOnly(objects + "/pack/" + $0) }
+        if isCloudOnly(objects) { return [objects] }
+        var found: [String] = []
+        let fm = FileManager.default
+        for folder in ((try? fm.contentsOfDirectory(atPath: objects)) ?? []).sorted() {
+            let dir = objects + "/" + folder
+            if isCloudOnly(dir) { found.append(dir); continue }
+            var isDir: ObjCBool = false
+            guard fm.fileExists(atPath: dir, isDirectory: &isDir), isDir.boolValue else { continue }
+            for name in ((try? fm.contentsOfDirectory(atPath: dir)) ?? []).sorted() where isCloudOnly(dir + "/" + name) {
+                found.append(dir + "/" + name)
+            }
+        }
+        return found
+    }
+
+    /// Brings one cloud-only file or folder back to the Mac: the first read (a listing for a
+    /// folder) makes macOS download it. Downloads are switched on for this thread only.
+    static func download(_ path: String) -> Bool {
+        let kind = IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES
+        let previous = getiopolicy_np(kind, IOPOL_SCOPE_THREAD)
+        _ = setiopolicy_np(kind, IOPOL_SCOPE_THREAD, IOPOL_MATERIALIZE_DATALESS_FILES_ON)
+        defer { _ = setiopolicy_np(kind, IOPOL_SCOPE_THREAD, previous >= 0 ? previous : IOPOL_MATERIALIZE_DATALESS_FILES_DEFAULT) }
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: path, isDirectory: &isDir) else { return false }
+        if isDir.boolValue { return (try? FileManager.default.contentsOfDirectory(atPath: path)) != nil }
+        let fd = open(path, O_RDONLY)
+        guard fd >= 0 else { return false }
+        defer { close(fd) }
+        var byte: UInt8 = 0
+        return read(fd, &byte, 1) >= 0
     }
 
     /// Readable and collision-free: `a b` and `a_b` get different names.

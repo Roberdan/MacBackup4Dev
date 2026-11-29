@@ -298,9 +298,10 @@ let flags = copyfile_flags_t(UInt32(0x0F))
   download and throws `.postponed` otherwise; once it says yes, `AppReplacement.inProgress`
   refuses new backups, restores, cleanups and window writes (restore, stages, undo, store
   creation) for the seconds before the relaunch quits the app.
-- **Git in iCloud folders (4.3.14):** git failing with EDEADLK on a repository whose
-  `.git/objects` entries are `SF_DATALESS` (lstat only) is a warning, not an incomplete
-  snapshot (`GitSafety.cloudOnlyFailure`): iCloud holds those commits. Never download them.
+- **Git in iCloud folders (4.3.15):** git failing with EDEADLK (mmap of a cloud-only object)
+  makes `GitSafety` download only the repository's `SF_DATALESS` object entries (thread-scope
+  materialization ON) and retry once; a remaining failure stays an error. Never turn it into a
+  warning: such repositories may have no remote (4.3.14 did, and missed loose objects).
 - **The coverage audit never suggests credentials, `_parked` folders, caches/profiles or
   databases inside a tool's hidden folder** (`CoverageAuditor.isNoise`).
 
