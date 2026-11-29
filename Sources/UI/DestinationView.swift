@@ -120,6 +120,10 @@ final class DestinationModel: ObservableObject {
 
     func start() {
         guard let place = selected, let config = currentConfig(), !busy, !AppReplacement.inProgress else { return }
+        guard !EncryptedStore.compactionRunning else {
+            step = .failed("Sto recuperando spazio sul disco di backup: riprova tra qualche minuto.")
+            return
+        }
         let typed = password
         let pass = typed.isEmpty ? config.encryption.setup.flatMap { EncryptedStore.readPassword(for: $0) } : typed
         guard let pass, !pass.isEmpty else { step = .failed("Serve la password dei backup."); return }

@@ -127,6 +127,8 @@ enum DestinationMove {
             setup = try EncryptedStore.adopt(container: found.container, volume: found.volume, password: password)
         case .copyHistory:
             guard let current = config.encryption.setup else { throw MoveError.notEncrypted }
+            // Compaction detaches, rewrites and reopens the image: never copy it meanwhile.
+            guard !EncryptedStore.compactionRunning else { throw MoveError.inUse }
             setup = try copyHistory(from: current, to: folder, password: password, progress: progress, cancelled: cancelled)
         }
         try FileManager.default.createDirectory(atPath: setup.destination, withIntermediateDirectories: true)
@@ -190,6 +192,7 @@ enum DestinationMove {
                 progress(min(EncryptedStore.allocatedSize(partial.path), total), total)
             }
         }
+        guard !EncryptedStore.compactionRunning, !EncryptedStore.isOpen(current) else { throw MoveError.inUse }
         // rsync: an interrupted copy resumes with the bands already there.
         let r = Shell.run("/usr/bin/rsync", ["-a", current.container + "/", partial.path + "/"],
                           timeout: 72 * 3600, cancelled: cancelled)
@@ -227,8 +230,14 @@ enum DestinationMove {
             return copy
         } catch {
             // Back to an unfinished copy, whatever failed: it is resumed, never adopted unchecked.
-            if EncryptedStore.imageDevice(copy) != nil { EncryptedStore.close(copy) }
             try? fm.removeItem(atPath: volumeMarker(of: target))
+            // Only a closed copy goes back: one left mounted at the original's mount point would
+            // receive the next backups instead of the original (review 4.4). Nothing was written
+            // into it, so forcing the close of this read-only check is safe.
+            if EncryptedStore.imageDevice(copy) != nil, !closeForMove(copy), !EncryptedStore.close(copy, force: true) {
+                Log.error("Move: the unverified copy \(target.path) is still open")
+                throw MoveError.inUse
+            }
             try? fm.moveItem(at: target, to: partial)
             if let failure = error as? MoveError { throw failure }
             throw MoveError.verifyFailed(error.localizedDescription)
