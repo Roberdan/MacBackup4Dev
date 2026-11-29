@@ -33,6 +33,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     /// (close, compact, reopen) when nothing is running. At most one attempt an hour.
     private func compactStoreIfNeeded() {
         guard let config, let setup = config.encryption.setup, !compactingStore, Date() >= compactRetryAfter,
+              !DestinationMove.isMoving, destinationModel?.busy != true,
               EncryptedStore.needsCompaction(setup), EncryptedStore.isOpen(setup),
               uiState.appState == .idle || uiState.appState == .stale, !isBusyForUpdate else { return }
         compactingStore = true
@@ -65,7 +66,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     private func openStoreInBackground() {
         // Not while an ejection result is on screen: after a refused eject the poll used to
         // reattach the store the user had just asked to close (2026-10-11).
-        guard uiState.ejection == nil,
+        guard uiState.ejection == nil, !DestinationMove.isMoving, destinationModel?.busy != true,
               let config, let setup = config.encryption.setup, !storeOpening, Date() >= storeRetryAfter,
               !EncryptedStore.isOpen(setup), FileManager.default.fileExists(atPath: setup.container) else { return }
         storeOpening = true

@@ -185,7 +185,8 @@ enum DestinationMove {
         final class Flag: @unchecked Sendable { var finished = false }
         let flag = Flag()
         DispatchQueue.global(qos: .utility).async {
-            while done.wait(timeout: .now() + 2) == .timedOut, !flag.finished {
+            // Measuring walks every band (about 130,000 for 1 TB), over the network on a NAS: not too often.
+            while done.wait(timeout: .now() + 15) == .timedOut, !flag.finished {
                 progress(min(EncryptedStore.allocatedSize(partial.path), total), total)
             }
         }
@@ -200,22 +201,41 @@ enum DestinationMove {
         }
         progress(total, total)
         let target = container(in: folder)
+        let copy = EncryptedStore.Setup(container: target.path, volume: current.volume)
+        // The copy has the original's volume name, so the same mount point: nothing else may be
+        // mounted there, or the check below would read the original (review 4.4, critical).
+        if EncryptedStore.isOpen(copy), !closeForMove(current) {
+            throw MoveError.verifyFailed("il backup di prima è ancora aperto")
+        }
+        try? fm.removeItem(atPath: volumeMarker(of: target))
         do {
             try fm.moveItem(at: partial, to: target)
-            let setup = EncryptedStore.Setup(container: target.path, volume: current.volume)
-            try EncryptedStore.writeVolumeMarker(setup)
-            try EncryptedStore.open(setup, password: password)
-            let copied = SnapshotCatalog.latestComplete(at: URL(fileURLWithPath: setup.destination))?.name
+        } catch {
+            throw MoveError.copyFailed(error.localizedDescription)
+        }
+        do {
+            try EncryptedStore.open(copy, password: password)
+            guard EncryptedStore.imageDevice(copy) != nil else {
+                throw MoveError.verifyFailed("non è la copia quella aperta")
+            }
+            let copied = SnapshotCatalog.latestComplete(at: URL(fileURLWithPath: copy.destination))?.name
             guard copied == reference else {
-                EncryptedStore.close(setup)
-                try? fm.moveItem(at: target, to: partial)
                 throw MoveError.verifyFailed("ultimo backup completo \(copied ?? "nessuno") invece di \(reference ?? "nessuno")")
             }
-            return setup
-        } catch let error as MoveError {
-            throw error
+            // Only a verified copy gets its name marker: without it no one offers it as a backup.
+            try EncryptedStore.writeVolumeMarker(copy)
+            return copy
         } catch {
+            // Back to an unfinished copy, whatever failed: it is resumed, never adopted unchecked.
+            if EncryptedStore.imageDevice(copy) != nil { EncryptedStore.close(copy) }
+            try? fm.removeItem(atPath: volumeMarker(of: target))
+            try? fm.moveItem(at: target, to: partial)
+            if let failure = error as? MoveError { throw failure }
             throw MoveError.verifyFailed(error.localizedDescription)
         }
+    }
+
+    private static func volumeMarker(of container: URL) -> String {
+        container.deletingPathExtension().path + ".volume"
     }
 }

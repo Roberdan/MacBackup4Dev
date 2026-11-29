@@ -132,13 +132,29 @@ final class NASTests {
         try expectEqual(inspection.choices, [.copyHistory, .startFresh], "an empty place offers copy or fresh start")
         try expect(inspection.historyBytes > 0, "history size measured")
 
-        final class Seen: @unchecked Sendable { var movingDuringCopy = false; var progress = 0 }
+        final class Seen: @unchecked Sendable { var movingDuringCopy = false; var progress = 0; var reopenRefused = false }
         let seen = Seen()
         let share = NetworkShare(host: "unas.local", share: "nas-share", user: "roberto")
+
+        // A copy that cannot be verified (here: wrong password) goes back to "unfinished":
+        // never left under the final name, never offered as a backup to adopt (review 4.4).
+        do {
+            _ = try DestinationMove.apply(.copyHistory, folder: nas, share: share, config: cfg, password: "password sbagliata")
+            try fail("an unverified copy must not be switched to")
+        } catch is DestinationMove.MoveError {}
+        try expect(!FileManager.default.fileExists(atPath: DestinationMove.container(in: nas).path), "no image under the final name")
+        try expect(FileManager.default.fileExists(atPath: DestinationMove.partial(in: nas).path), "kept as unfinished copy")
+        let retry = DestinationMove.inspect(folder: nas, current: cfg)
+        try expect(retry.partialCopy && retry.existingVolume == nil, "offered as a copy to resume, not as a backup")
+
         let moved = try DestinationMove.apply(.copyHistory, folder: nas, share: share, config: cfg, password: password,
                                               progress: { _, _ in
                                                   seen.progress += 1
                                                   if DestinationMove.isMoving { seen.movingDuringCopy = true }
+                                                  // The app polls and would reopen the original being copied.
+                                                  do { try EncryptedStore.ensureOpen(cfg) }
+                                                  catch DestinationMove.MoveError.moving { seen.reopenRefused = true }
+                                                  catch {}
                                               })
         let copied = EncryptedStore.Setup(container: moved.encryption.container, volume: moved.encryption.volume)
         defer { EncryptedStore.close(copied, force: true) }
@@ -150,6 +166,8 @@ final class NASTests {
         try expectEqual(SnapshotCatalog.list(at: URL(fileURLWithPath: copied.destination)).map(\.name),
                         ["2026-11-29_000000", "2026-11-28_000000"], "every snapshot came along")
         try expect(seen.progress > 0 && seen.movingDuringCopy, "progress reported while backups were held back")
+        try expect(seen.reopenRefused, "the original cannot be reopened while it is copied")
+        try expect(EncryptedStore.imageDevice(copied) != nil, "the image open is the copy, not the original")
         try expect(!DestinationMove.isMoving, "backups allowed again afterwards")
         try expect(!FileManager.default.fileExists(atPath: DestinationMove.partial(in: nas).path), "no partial copy left")
         try expectEqual(try FileManager.default.contentsOfDirectory(atPath: current.container + "/bands").sorted(), oldBands,
