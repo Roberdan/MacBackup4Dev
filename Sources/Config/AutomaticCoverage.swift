@@ -164,7 +164,25 @@ enum AutomaticCoverage {
         await onPrepared(preparation.config)
         var runOptions = options
         runOptions.automaticallyIncluded = preparation.added
-        return try await BackupEngine.run(config: preparation.config, statusWriter: statusWriter, options: runOptions)
+        // A NAS is connected for the backup only, then closed and disconnected: a store left open
+        // on a share that vanishes (the Mac leaves home) is how a sparsebundle gets damaged.
+        let config = preparation.config
+        // Only a share this run connected is disconnected by it: one the app holds for a restore,
+        // or the user connected, stays (the app releases its own when idle).
+        var connectedHere = false
+        if let share = config.encryption.networkShare, let setup = config.encryption.setup {
+            connectedHere = try NAS.ensureMounted(share, expected: URL(fileURLWithPath: setup.container).deletingLastPathComponent())
+        }
+        defer {
+            if config.encryption.networkShare != nil {
+                // Only what was really read: a run that never opened the store must not empty it.
+                if FileManager.default.fileExists(atPath: config.destination.path) {
+                    ProtectionSummary.saveCache(ProtectionSummary.briefs(destination: URL(fileURLWithPath: config.destination.path)))
+                }
+                if connectedHere, !DestinationMove.isMoving { NAS.release(config) }
+            }
+        }
+        return try await BackupEngine.run(config: config, statusWriter: statusWriter, options: runOptions)
     }
 
     /// `databaseGaps` replaces the walk over every source for uncopied databases, which takes

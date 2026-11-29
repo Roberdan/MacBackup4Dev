@@ -1,5 +1,22 @@
 # Changelog
 
+## [4.4.0] - 2026-11-29
+
+### Added
+- **Backups on a NAS, and moving them to another disk.** *Disco o NAS* in the menu opens
+  *Disco di backup*: connected disks, NAS found on the local network by themselves (Bonjour
+  `_smb._tcp`: UniFi UNAS, Synology, Macs) and an address field. macOS's own window asks for the
+  NAS password (kept in the Keychain) and lists its shared folders.
+- The backups can be moved there with all their history (the encrypted image is copied with
+  `rsync`, resumable, checked by opening the copy and comparing the newest complete snapshot
+  before switching; no backup may start meanwhile), an image already there can be adopted, or an
+  empty one started with the same password. The old disk is never modified.
+- On a NAS the app connects the shared folder only for a backup or a restore and disconnects it
+  afterwards, so an image is never left open on a share that disappears. A scheduled backup away
+  from home is skipped quietly. The menu keeps showing "protected since when" from a summary
+  saved on the Mac while the NAS is disconnected. First setup on a new Mac can choose a NAS too.
+- `render-destination <dir>` draws the new window's steps for layout checks.
+
 ## [4.3.15] - 2026-11-29
 
 ### Fixed

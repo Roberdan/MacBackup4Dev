@@ -359,6 +359,12 @@ enum EncryptedStore {
     /// be opened (missing password, wrong password).
     static func ensureOpen(_ config: Config?) throws {
         guard let setup = config?.encryption.setup, !isOpen(setup) else { return }
+        // Being copied to another disk or NAS: reopening it would change the bands being copied.
+        if DestinationMove.isMoving { throw DestinationMove.MoveError.moving }
+        // On a NAS: connect its shared folder first (no window; the password is in the Keychain).
+        if let share = config?.encryption.networkShare, !FileManager.default.fileExists(atPath: setup.container) {
+            try NAS.ensureMounted(share, expected: URL(fileURLWithPath: setup.container).deletingLastPathComponent())
+        }
         guard FileManager.default.fileExists(atPath: setup.container) else { return }   // disk not attached
         guard !compactionRunning else { throw StoreError.busyCompacting }
         guard !keychainLocked else { throw StoreError.keychainLocked }

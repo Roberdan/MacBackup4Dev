@@ -31,7 +31,9 @@ class StatusManager {
             if BackupEngine.isVolumeReallyMounted(destURL.deletingLastPathComponent().path) {
                 try? FileManager.default.createDirectory(at: destURL, withIntermediateDirectories: true)
             }
-            if !FileManager.default.fileExists(atPath: config.destination.path) {
+            // A NAS is disconnected between backups: judge from the status file alone.
+            if !FileManager.default.fileExists(atPath: config.destination.path),
+               config.encryption.networkShare == nil {
                 currentState = .diskAbsent
                 return currentState
             }

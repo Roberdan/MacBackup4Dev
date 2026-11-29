@@ -147,6 +147,8 @@ enum BackupEngine {
                 }
             }
         }
+        // The backups are being moved to another disk or NAS: their image must not change now.
+        if DestinationMove.isMoving { throw DestinationMove.MoveError.moving }
         // Encrypted store: open it first (password from the Keychain) when its disk is there.
         try EncryptedStore.ensureOpen(config)
         guard isVolumeReallyMounted(destPath) else { throw BackupError.volumeNotMounted(destPath) }

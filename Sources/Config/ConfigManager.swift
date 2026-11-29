@@ -66,6 +66,7 @@ struct Config {
             out.append("[encryption]")
             out.append("container = \"\(Self.escape(setup.container))\"")
             out.append("volume = \"\(Self.escape(setup.volume))\"")
+            if !encryption.share.isEmpty { out.append("share = \"\(Self.escape(encryption.share))\"") }
             out.append("")
         }
         out.append("[protection]")
@@ -188,6 +189,7 @@ struct Config {
         case "destination.path": config.destination.path = stringValue
         case "encryption.container": config.encryption.container = stringValue
         case "encryption.volume": config.encryption.volume = stringValue
+        case "encryption.share": config.encryption.share = stringValue
         default: break
         }
     }
@@ -315,6 +317,9 @@ extension Config {
 struct EncryptionConfig: Equatable {
     var container: String = ""
     var volume: String = ""
+    /// The NAS shared folder holding `container` (`smb://user@host/share`, 4.4); empty for a disk.
+    var share: String = ""
+    var networkShare: NetworkShare? { share.isEmpty ? nil : NetworkShare(url: share) }
     var setup: EncryptedStore.Setup? {
         container.isEmpty || volume.isEmpty ? nil : EncryptedStore.Setup(container: container, volume: volume)
     }

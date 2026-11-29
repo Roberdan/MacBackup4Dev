@@ -118,6 +118,7 @@ final class AppUIState: ObservableObject {
     var onRequestUpdateMenu: (() -> Void)?
     var onRequestOnboarding: (() -> Void)?
     var onRequestEncryption: (() -> Void)?
+    var onRequestDestination: (() -> Void)?
 
     // MARK: - 3.0: protection and coverage (computed by AppDelegate, never while rendering)
     @Published var protection: ProtectionSummary?
@@ -274,12 +275,14 @@ final class AppUIState: ObservableObject {
 
     // F-19: hasBackups and canUndo are now cached — no disk I/O on SwiftUI render
     var canOpenBackupFolder: Bool {
-        config != nil && cachedBackupAccessible && appState != .diskAbsent && appState != .needsSetup
+        config != nil && (cachedBackupAccessible || usesNAS) && appState != .diskAbsent && appState != .needsSetup
             && !storeOpening && !isCleaning && !isEjecting && ejection?.phase != .succeeded
     }
 
+    /// Backups on a NAS: disconnected between backups, connected on demand.
+    var usesNAS: Bool { config?.encryption.networkShare != nil }
     var hasBackups: Bool { cachedHasBackups && canOpenBackupFolder }
-    var canRestore: Bool { hasBackups && !isRunning }
+    var canRestore: Bool { (hasBackups || (usesNAS && protection?.lastComplete != nil && !storeOpening)) && !isRunning }
     var canUndo: Bool { cachedCanUndo }
 }
 

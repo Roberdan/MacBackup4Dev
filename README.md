@@ -260,6 +260,25 @@ the space of its content and keeps hard links, so snapshots work exactly as on a
   is ad-hoc signed, and reading it directly would make macOS ask for the Keychain password
   after every update — and block the scheduled backup.
 
+### Another disk or a NAS (4.4)
+
+*Disco o NAS* in the menu (or the disk name at the top right) opens **Disco di backup**:
+
+- **NAS on the network are found by themselves** (UniFi UNAS, Synology, other Macs sharing
+  files: anything announcing SMB with Bonjour); a name or address can also be typed.
+  *Collega…* opens macOS's own window: NAS user name and password, then the list of its shared
+  folders. Tick *Ricorda la password nel Portachiavi*: scheduled backups connect without a window.
+- **Move the backups** to the chosen disk or NAS shared folder: *Porta qui tutti i backup*
+  copies the encrypted image with all its history (resumable if interrupted, checked before the
+  switch, backups held meanwhile), *Usa i backup che ci sono già* adopts an image already there,
+  *Inizia qui da capo* starts an empty one with the same password. The old disk is never touched.
+- **On a NAS** the backup still lives in the encrypted sparsebundle (hard links work inside it,
+  as with Time Machine on a network). The app connects the shared folder for each backup, then
+  closes the image and disconnects it; a restore connects it on demand. Away from home the
+  scheduled backup is skipped quietly (no error) and runs again on the home network.
+- The password never passes through the app: macOS keeps it and hands it to its own network
+  authentication; nothing goes in command arguments.
+
 ### A new Mac with another user name
 
 Configuration files often contain the old home written in full (`/Users/olduser/...`:
