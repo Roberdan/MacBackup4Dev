@@ -204,7 +204,8 @@ let flags = copyfile_flags_t(UInt32(0x0F))
   selections win. Credentials, private agent data, cloud and worktrees are not auto-added;
   PostgreSQL and sensitive app data remain explicit. `coverage.auto_include = false`
   disables additions. A concurrent config edit aborts preparation instead of being lost.
-  Failed copies remain errors but do not count toward
+  Failed copies remain errors (since 4.4.1 a file deleted between scan and copy, with no
+  `.<name>.icloud` placeholder, is recorded as a skip: nothing is left to save) but do not count toward
   the post-save source-disappearance emergency guard.
   In 4.3.2 a folder holding chosen paths is never "rejected" (picker choices of children
   must not block new projects under it; a confirmed choice also clears a stale rejection

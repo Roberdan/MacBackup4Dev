@@ -1,5 +1,13 @@
 # Changelog
 
+## [4.4.1] - 2026-11-29
+
+### Fixed
+- A file deleted while the backup runs (for example a git branch removed by another program
+  between the scan and its copy) no longer makes the backup incomplete: there is nothing left to
+  save, and it is recorded with its reason. A file iCloud moved off the Mac (its `.icloud`
+  placeholder is there) is still an error.
+
 ## [4.4.0] - 2026-11-29
 
 ### Added
