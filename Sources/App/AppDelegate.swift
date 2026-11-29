@@ -104,6 +104,12 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     /// The "Ripristina" window's model, kept while it works even if the window is closed.
     private var restoreCenterModel: RestoreCenterModel?
     private var encryptionModel: EncryptionSetupModel?
+    private var destinationWC: DestinationWindowController?
+    private var destinationModel: DestinationModel?
+    /// A NAS connected by the app for a restore is released after this long without use.
+    private var lastNASUse = Date.distantPast
+    private var nasConnecting = false
+    private var lastNASCatchUpCheck = Date.distantPast
     private let popover = NSPopover()
     private var outsideClickMonitor: Any?
     private var uiState: AppUIState!
@@ -157,14 +163,14 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func wireCallbacks() {
         uiState.onRequestBackup = { [weak self] in self?.handleRequestBackup() }
-        uiState.onRequestRestore = { [weak self] in self?.handleOpenRestoreCenter() }
-        uiState.onRequestAdvancedRestore = { [weak self] in self?.handleRequestRestore() }
+        uiState.onRequestRestore = { [weak self] in self?.withBackupConnected { self?.handleOpenRestoreCenter() } }
+        uiState.onRequestAdvancedRestore = { [weak self] in self?.withBackupConnected { self?.handleRequestRestore() } }
         uiState.onRequestChooseSources = { [weak self] in self?.handleChooseSources() }
         uiState.onAddCoverage = { [weak self] gap in self?.handleCoverage(gap, ignore: false) }
         uiState.onIgnoreCoverage = { [weak self] gap in self?.handleCoverage(gap, ignore: true) }
         uiState.onRequestStop = { [weak self] in self?.handleStop() }
         uiState.onRequestEject = { [weak self] in self?.handleEject() }
-        uiState.onRequestOpenFolder = { [weak self] in self?.handleOpenFolder() }
+        uiState.onRequestOpenFolder = { [weak self] in self?.withBackupConnected { self?.handleOpenFolder() } }
         uiState.onRequestQuit = { [weak self] in
             guard let self, !self.uiState.isEjecting else { return }
             self.quitClosingStore()
@@ -175,6 +181,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         uiState.onRequestUpdateMenu = { [weak self] in self?.handleRequestUpdateMenu() }
         uiState.onRequestOnboarding = { [weak self] in self?.showOnboarding() }
         uiState.onRequestEncryption = { [weak self] in self?.showEncryptionSetup() }
+        uiState.onRequestDestination = { [weak self] in self?.showDestination() }
         uiState.onSetSchedule = { [weak self] option in self?.handleSetSchedule(option) }
         uiState.onRequestScheduleMenu = { [weak self] in self?.handleRequestScheduleMenu() }
         uiState.onRequestCleanupMenu = { [weak self] in self?.handleRequestCleanupMenu() }
@@ -877,12 +884,18 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         uiState.ejection = EjectionFeedback(disk: volumePath, phase: store == nil ? .ejecting : .closingStore)
         DispatchQueue.global(qos: .userInitiated).async {
             let outcome = DiskEjection.run(disk: volumePath, store: store,
-                                          processesUsing: Self.processesUsing) { phase in
+                                          processesUsing: Self.processesUsing,
+                                          network: config.encryption.networkShare != nil) { phase in
                 DispatchQueue.main.async { self.uiState.ejection?.phase = phase }
             }
             DispatchQueue.main.async {
                 self.uiState.ejection = EjectionFeedback(disk: volumePath, phase: outcome)
-                if outcome == .succeeded {
+                if outcome == .succeeded, config.encryption.networkShare != nil {
+                    NAS.clearMountedByApp()
+                    Log.info("NAS disconnected: \(volumeName)")
+                    self.uiState.ejection = nil
+                    self.pollStatus()
+                } else if outcome == .succeeded {
                     Log.info("Disk ejected: \(volumeName)")
                     self.sendNotification(title: "Disco espulso", body: "\(volumeName) si può scollegare.")
                     self.iconManager.setState(.diskAbsent)
@@ -901,6 +914,81 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         let r = Shell.run("/usr/sbin/lsof", ["-Fc", "+f", "--", path], timeout: 15)
         let names = r.stdout.split(separator: "\n").filter { $0.hasPrefix("c") }.map { String($0.dropFirst()) }
         return Array(Set(names)).sorted().joined(separator: ", ")
+    }
+
+    /// On a NAS the backups are disconnected between backups: connect the shared folder and
+    /// open the encrypted store first (off the main thread), then do `action`.
+    private func withBackupConnected(_ action: @escaping () -> Void) {
+        guard let config, config.encryption.networkShare != nil else { action(); return }
+        lastNASUse = Date()
+        if refreshBackupAccess() { action(); return }
+        guard !nasConnecting, !uiState.isRunning else { return }
+        nasConnecting = true
+        uiState.storeOpening = true
+        DispatchQueue.global(qos: .userInitiated).async { [weak self, config] in
+            let failure: String?
+            do { try EncryptedStore.ensureOpen(config); failure = nil }
+            catch { failure = error.localizedDescription }
+            DispatchQueue.main.async { [weak self, failure] in
+                guard let self else { return }
+                self.nasConnecting = false
+                self.uiState.storeOpening = false
+                self.lastNASUse = Date()
+                self.pollStatus(forceProtection: true)
+                if let failure { self.sendNotification(title: "NAS non collegato", body: failure); return }
+                action()
+            }
+        }
+    }
+
+    /// A NAS the app connected for a restore is closed and disconnected once nothing uses it:
+    /// a store left open on a share that disappears (the Mac leaves home) can be damaged.
+    private func releaseIdleNAS() {
+        guard let config, let share = config.encryption.networkShare, NAS.mountedByApp(share),
+              !nasConnecting, !isDiskBusy, Date().timeIntervalSince(lastNASUse) > 600,
+              restoreCenterWC?.window?.isVisible != true, destinationWC?.window?.isVisible != true else { return }
+        lastNASUse = Date()
+        DispatchQueue.global(qos: .utility).async { [weak self, config] in
+            NAS.release(config)
+            DispatchQueue.main.async { [weak self] in self?.pollStatus() }
+        }
+    }
+
+    // MARK: - Backup disk or NAS (4.4)
+
+    private func showDestination() {
+        guard !uiState.isEjecting else { return }
+        popover.performClose(nil)
+        if let wc = destinationWC, wc.window?.isVisible == true || destinationModel?.busy == true {
+            wc.showWindow(nil)
+            wc.window?.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            return
+        }
+        let model = DestinationModel(currentConfig: { [weak self] in self?.freshConfig() })
+        model.onDone = { [weak self] newConfig in
+            guard let self else { return }
+            do {
+                try newConfig.save(to: Config.defaultPath)
+                self.config = try Config.load(from: Config.defaultPath)
+            } catch {
+                self.sendNotification(title: "Configurazione non salvata", body: error.localizedDescription)
+                return
+            }
+            let place = newConfig.encryption.networkShare?.label ?? newConfig.diskURL.lastPathComponent
+            self.sendNotification(title: "Backup spostati", body: "Da ora i backup vanno su \(place). Parte subito un backup.")
+            self.lastRecoveryCompletion = ""
+            self.recoveryRetryAfter = .distantPast
+            self.refreshRecoveryAppOnDisk()
+            self.pollStatus(forceProtection: true)
+            self.handleRequestBackup()
+        }
+        destinationModel = model
+        let wc = DestinationWindowController(model: model)
+        wc.showWindow(nil)
+        wc.window?.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        destinationWC = wc
     }
 
     private func handleOpenFolder() {
@@ -1154,6 +1242,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         activity.restoreWindowBusy = restoreCenterModel?.isWriting == true
         activity.setupWindowOpen = encryptionWC?.window?.isVisible == true || onboardingWC?.window?.isVisible == true
             || encryptionModel?.creating == true  // creating the store goes on with its window closed
+            || destinationModel?.busy == true || DestinationMove.isMoving
         if !activity.isBusy, let config {
             let lockPath = config.destination.path + "/rustymacbackup.lock"
             if let content = try? String(contentsOfFile: lockPath, encoding: .utf8),
@@ -1340,7 +1429,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         openStoreInBackground()
         compactStoreIfNeeded()
         let accessible = refreshBackupAccess()
-        let newState: AppState = config != nil && !accessible ? .diskAbsent : statusManager.poll(config: config)
+        // A NAS is disconnected between backups on purpose: that is not a missing disk.
+        let onNAS = config?.encryption.networkShare != nil
+        let newState: AppState = config != nil && !accessible && !onNAS ? .diskAbsent : statusManager.poll(config: config)
         // F-14: don't clobber .stopping/.restoring set by action handlers
         if newState != .running || (uiState.appState != .stopping && uiState.appState != .restoring) {
             iconManager.setState(newState)
@@ -1370,6 +1461,28 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             refreshRecoveryAppOnDisk()
         }
         updateVisibleProgressPolling()
+        releaseIdleNAS()
+        catchUpNASBackup()
+    }
+
+    /// A scheduled backup skipped away from home is done when the NAS answers again: at most
+    /// one check every 30 minutes, only with a schedule on, on wall power and nothing running.
+    private func catchUpNASBackup() {
+        guard let config, let share = config.encryption.networkShare, uiState.schedule?.installed == true,
+              !uiState.isRunning, !isDiskBusy, !nasConnecting, PowerGate.scheduledBackupAllowed(),
+              Date().timeIntervalSince(lastNASCatchUpCheck) > 1800 else { return }
+        let last = uiState.protection?.lastCompleteDate
+        let interval = TimeInterval((uiState.schedule?.intervalMinutes ?? 24 * 60) * 60)
+        guard last.map({ Date().timeIntervalSince($0) > interval + 2 * 3600 }) ?? true else { return }
+        lastNASCatchUpCheck = Date()
+        DispatchQueue.global(qos: .utility).async { [weak self, share] in
+            let reachable = NAS.boundary.reachable(share.host, NAS.reachTimeout)
+            DispatchQueue.main.async { [weak self, reachable] in
+                guard let self, reachable, !self.uiState.isRunning else { return }
+                Log.info("NAS \(share.label) answers again and the last backup is old: starting it now")
+                self.handleRequestBackup()
+            }
+        }
     }
 
     /// Snapshot manifests live on the backup disk: read them at most every 20 s (or right
@@ -1380,7 +1493,14 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         let dest = URL(fileURLWithPath: config.destination.path)
         let cfg = config
         DispatchQueue.global(qos: .utility).async {
-            let summary = FileManager.default.fileExists(atPath: dest.path) ? ProtectionSummary.build(destination: dest) : nil
+            let summary: ProtectionSummary?
+            if FileManager.default.fileExists(atPath: dest.path) {
+                let briefs = ProtectionSummary.briefs(destination: dest)
+                if cfg.encryption.networkShare != nil { ProtectionSummary.saveCache(briefs) }
+                summary = ProtectionSummary.build(briefs: briefs)
+            } else if cfg.encryption.networkShare != nil, let cached = ProtectionSummary.cachedBriefs() {
+                summary = ProtectionSummary.build(briefs: cached)   // NAS disconnected: what the last look saw
+            } else { summary = nil }
             let sources = Set(cfg.source.paths.map { ConfigDiscovery.expand($0) })
             let ignored = Set(cfg.coverage.ignore.map { ConfigDiscovery.expand($0) })
             let dbs = Set(cfg.databases.sqlite.map { ConfigDiscovery.expand($0) })

@@ -117,4 +117,45 @@ extension CLIHandler {
             print("\(out)  \(Int(image.size.width))×\(Int(image.size.height)) pt")
         }
     }
+
+    /// `MacBackup4Dev render-destination <out-dir>`: the "Disco di backup" window in its steps,
+    /// drawn with real AppKit controls (an offscreen window), sample places only.
+    @MainActor
+    static func renderDestination(to dir: String) throws {
+        _ = NSApplication.shared
+        try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        let disk = DestinationModel.Place(folder: URL(fileURLWithPath: "/Volumes/Archivio"), share: nil)
+        let nas = DestinationModel.Place(folder: URL(fileURLWithPath: "/Volumes/MacBackup"),
+                                         share: NetworkShare(host: "UNAS-Pro._smb._tcp.local", share: "MacBackup", user: "roberto"))
+        let empty = DestinationMove.Inspection(existingVolume: nil, partialCopy: false, historyBytes: 1_030 * 1_073_741_824,
+                                               freeBytes: 7_800 * 1_073_741_824, choices: [.copyHistory, .startFresh])
+        let steps: [(String, DestinationModel.Step, DestinationModel.Place?)] = [
+            ("scegli", .choose, nil),
+            ("conferma", .confirm, nas),
+            ("copia", .working("Copio tutti i backup su MacBackup su UNAS-Pro…"), nas),
+            ("fatto", .done("Da ora i backup vanno su MacBackup su UNAS-Pro, con tutto lo storico. Il disco di prima resta com'era."), nas),
+            ("errore", .failed("NAS non raggiungibile (UNAS-Pro): riprovo quando torni sulla rete di casa"), nas),
+        ]
+        for (name, step, place) in steps {
+            let model = DestinationModel(currentConfig: { Self.menuDemoConfig })
+            model.browser.stop()
+            model.preview(step, place: place, inspection: place == nil ? nil : empty, disks: [disk], shares: [nas])
+            let host = NSHostingView(rootView: DestinationView(model: model)
+                .background(Color(nsColor: .windowBackgroundColor)))
+            host.frame = NSRect(x: 0, y: 0, width: 600, height: 560)
+            if let look = ProcessInfo.processInfo.environment["MB4D_APPEARANCE"] {
+                host.appearance = NSAppearance(named: look == "dark" ? .darkAqua : .aqua)
+            }
+            let window = NSWindow(contentRect: host.frame, styleMask: [.titled], backing: .buffered, defer: false)
+            window.contentView = host
+            host.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+            guard let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { throw err("render failed for \(name)") }
+            host.cacheDisplay(in: host.bounds, to: rep)
+            guard let png = rep.representation(using: .png, properties: [:]) else { throw err("png failed for \(name)") }
+            let out = (dir as NSString).appendingPathComponent("disco-\(name).png")
+            try png.write(to: URL(fileURLWithPath: out))
+            print(out)
+        }
+    }
 }

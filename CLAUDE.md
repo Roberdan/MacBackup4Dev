@@ -43,13 +43,15 @@ Sources/
                 RetentionManager, SnapshotCleanup, SnapshotRemoval, DestinationLock, ExcludeFilter, EnvironmentSnapshot, StatusModels, BackupTypes,
                 SnapshotManifest (+SnapshotCatalog), GitSafety, DatabaseDumps, CoverageAuditor,
                 AppInventory, AppBundleCopy, AppCapture, AppInstallers, AppRestore, WorktreePolicy, SnapshotBrowsing,
-                SelectiveRestore (+Topics, FileVersions), NewMacRestore, NewMacStages, ToolInventory, ProtectionSummary, Shell
+                SelectiveRestore (+Topics, FileVersions), NewMacRestore, NewMacStages, ToolInventory, ProtectionSummary, Shell,
+                NetworkShare (NAS), DestinationMove
   Config/       ConfigManager, ConfigDiscovery, AutomaticCoverage, DevEnvironment (first-launch scan), ScheduleManager,
                 ScheduleRegistrationRefresher
   CLI/          CLIHandler, CLIRestore (3.0 commands), PruneOptions
   Diagnostics/  Log, ErrorReporter, DiskDiagnostics, FDACheck
   UI/           PopoverView, OnboardingView, EncryptionSetupView, LoginItemView, RestoreCenter, TreeView, AppUIState, ProgressBarView,
-                SnapshotPickerView, SnapshotBrowserView, DesignTokens, TreeWindowController, PopoverViewController
+                SnapshotPickerView, SnapshotBrowserView, DesignTokens, TreeWindowController, PopoverViewController,
+                DestinationView
 ```
 
 ## ⚠️ CRITICAL KNOWN TRAP — COPYFILE_CLONE DESTROYS SOURCE FILES
@@ -302,6 +304,25 @@ let flags = copyfile_flags_t(UInt32(0x0F))
   makes `GitSafety` download only the repository's `SF_DATALESS` object entries (thread-scope
   materialization ON) and retry once; a remaining failure stays an error. Never turn it into a
   warning: such repositories may have no remote (4.3.14 did, and missed loose objects).
+- **NAS destination (4.4):** a NAS shared folder plays the backup disk: the encrypted
+  sparsebundle lives on it (`encryption.share = "smb://user@host/share"`; `Config.diskURL` is
+  the mount point). `NAS.ensureMounted` checks the SMB port first (NetFS alone waits 60 s for an
+  absent NAS), mounts with NetFS `NoUI` + `SoftMount` and no password (macOS's network
+  authentication reads its Keychain item; never put a password in arguments) and refuses a
+  mount point other than the saved one. `prepareAndRun` mounts before every backup and, when
+  the app mounted it (`NAS.markMountedByApp`), closes the store and unmounts afterwards; a
+  share the user mounted in the Finder is left alone. A scheduled run that finds the NAS
+  unreachable is skipped quietly, not an error. While unmounted the menu is not "disco non
+  collegato": `ProtectionSummary` is rebuilt from `protection.json` briefs (re-aged with the
+  current time). Restore/open-folder connect on demand (`withBackupConnected`), idle app mounts
+  are released after 10 minutes. Network boundary: `NAS.boundary` (tests fake it; never touch
+  the user's shares).
+- **Moving the backups (4.4):** `DestinationMove` copies the image with `rsync -a` into
+  `<image>.copia-in-corso` (resumable), opens the copy and requires the same newest complete
+  snapshot before renaming and switching; the old disk is never modified. It holds
+  `destination-move.lock` (flock) for the whole move and `BackupEngine.run` refuses to start
+  while it is held. Release `DestinationLock` before closing the store: its open file lives
+  inside the image and makes the close fail (found by the test, 2026-11-29).
 - **The coverage audit never suggests credentials, `_parked` folders, caches/profiles or
   databases inside a tool's hidden folder** (`CoverageAuditor.isNoise`).
 

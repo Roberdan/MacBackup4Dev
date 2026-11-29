@@ -1,0 +1,177 @@
+import Foundation
+
+/// Backups on a NAS (4.4). No NAS is needed: the network boundary is replaced, and the move
+/// between two places uses real encrypted images in temporary folders.
+final class NASTests {
+    let safety = SafetyTests()
+
+    func test_shareAddressesAreUnderstoodInEveryForm() throws {
+        let share = try unwrap(NetworkShare(url: "smb://roberto@UNAS-Pro.local/MacBackup"), "plain address")
+        try expectEqual(share.host, "UNAS-Pro.local", "host")
+        try expectEqual(share.share, "MacBackup", "share")
+        try expectEqual(share.user, "roberto", "user")
+        try expectEqual(NetworkShare(url: share.url), share, "saved address reads back the same")
+        try expectEqual(share.label, "MacBackup su UNAS-Pro", "label without .local")
+
+        let bonjour = NetworkShare(host: "Franci MacBook Pro14._smb._tcp.local", share: "Backup Mac", user: "")
+        try expect(!bonjour.url.contains(" "), "spaces are encoded: \(bonjour.url)")
+        try expectEqual(NetworkShare(url: bonjour.url), bonjour, "a Bonjour name with spaces survives the round trip")
+
+        let mounted = try unwrap(NetworkShare(mountedFrom: "//WORKGROUP;roberto@unas-pro._smb._tcp.local/MacBackup"),
+                                 "statfs form with domain")
+        try expectEqual(mounted.user, "roberto", "domain dropped from the user")
+        try expect(mounted.sameShare(as: share), "same share whatever the spelling of the host")
+        try expect(!mounted.sameShare(as: NetworkShare(host: "UNAS-Pro.local", share: "Altro", user: "roberto")),
+                   "another folder of the same NAS is another share")
+        try expectNil(NetworkShare(url: "smb://host/a/b"), "a sub-folder is not a share")
+        try expectNil(NetworkShare(url: "afp://host/share"), "only SMB")
+        try expectEqual(NetworkShare(mountedFrom: "//host/Percent%20Share")?.share, "Percent Share", "percent-decoded")
+    }
+
+    func test_nasIsConnectedOnlyWhenItAnswers() throws {
+        let box = try safety.makeSandbox(); defer { safety.cleanup(box) }
+        let original = NAS.boundary
+        defer { NAS.boundary = original }
+        let share = NetworkShare(host: "unas.local", share: "MacBackup", user: "roberto")
+        let point = box.root.appendingPathComponent("Volumes/MacBackup")
+        final class Calls { var mounts = 0; var unmounts = 0; var mounted: [(share: NetworkShare, mountPoint: URL)] = [] }
+        let calls = Calls()
+        var reachable = false
+        NAS.boundary = NASBoundary(mounted: { calls.mounted }, reachable: { _, _ in reachable },
+                                   mountSilently: { s, _ in calls.mounts += 1; calls.mounted = [(s, point)]; return point },
+                                   unmount: { _ in calls.unmounts += 1; calls.mounted = []; return true })
+
+        do { try NAS.ensureMounted(share, expected: point); try fail("away from home must not mount") }
+        catch let failure as NAS.Failure { try expect(failure.isUnreachable, "unreachable, not a failure: \(failure)") }
+        try expectEqual(calls.mounts, 0, "no mount attempt (NetFS would wait a minute)")
+
+        reachable = true
+        try expect(try NAS.ensureMounted(share, expected: point), "mounted by this call")
+        try expect(NAS.mountedByApp(share), "remembered as connected by the app")
+        try expect(!(try NAS.ensureMounted(share, expected: point)), "already there: nothing to do")
+        try expectEqual(calls.mounts, 1, "mounted once")
+
+        let config = storeConfig(share: share, folder: point)
+        NAS.release(config)
+        try expectEqual(calls.unmounts, 1, "the app's own connection is released after use")
+        try expect(!NAS.mountedByApp(share), "and forgotten")
+
+        // Connected by the user in the Finder: never disconnected by the app.
+        calls.mounted = [(share, point)]
+        NAS.release(config)
+        try expectEqual(calls.unmounts, 1, "a share the user connected stays connected")
+
+        calls.mounted = []
+        let elsewhere = box.root.appendingPathComponent("Volumes/MacBackup-1")
+        NAS.boundary.mountSilently = { s, _ in calls.mounted = [(s, elsewhere)]; return elsewhere }
+        do { try NAS.ensureMounted(share, expected: point); try fail("a different mount point must be refused") }
+        catch let failure as NAS.Failure {
+            try expectEqual(failure, .wrongMountPoint(point.path, elsewhere.path), "says where it went")
+        }
+        try expectEqual(calls.unmounts, 2, "the unexpected mount is undone")
+    }
+
+    func test_configKeepsTheShare() throws {
+        let box = try safety.makeSandbox(); defer { safety.cleanup(box) }
+        var cfg = safety.config(box, sources: ["data"])
+        cfg.encryption = EncryptionConfig(container: "/Volumes/MacBackup/MacBackup4Dev.sparsebundle",
+                                          volume: "MacBackup4Dev-ab12cd", share: "smb://roberto@unas.local/MacBackup")
+        let url = box.root.appendingPathComponent("c.toml")
+        try cfg.save(to: url)
+        let back = try Config.load(from: url)
+        try expectEqual(back.encryption, cfg.encryption, "share saved and read back")
+        try expectEqual(back.encryption.networkShare?.share, "MacBackup", "parsed")
+        try expectEqual(back.diskURL.path, "/Volumes/MacBackup", "the share plays the backup disk")
+    }
+
+    /// The NAS is disconnected between backups: the menu still knows "protected since when",
+    /// and it still ages (two days later it is no longer "protected").
+    func test_summaryWithoutTheNASStillAges() throws {
+        let box = try safety.makeSandbox(); defer { safety.cleanup(box) }
+        let dest = URL(fileURLWithPath: box.dest)
+        try FileManager.default.createDirectory(at: dest, withIntermediateDirectories: true)
+        let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd_HHmmss"; f.locale = Locale(identifier: "en_US_POSIX")
+        let now = Date()
+        try safety.makeSnapshot(dest, f.string(from: now.addingTimeInterval(-3600)), complete: true)
+        let cache = box.root.appendingPathComponent("protection.json").path
+        ProtectionSummary.saveCache(ProtectionSummary.briefs(destination: dest), now: now, path: cache)
+        let cached = try unwrap(ProtectionSummary.cachedBriefs(path: cache), "cache read back")
+        try expectEqual(ProtectionSummary.build(briefs: cached, now: now).level, .protected, "fresh: protected")
+        try expectEqual(ProtectionSummary.build(briefs: cached, now: now).headline,
+                        ProtectionSummary.build(destination: dest, now: now).headline, "same words as from the disk")
+        try expectEqual(ProtectionSummary.build(briefs: cached, now: now.addingTimeInterval(2 * 86_400)).level, .attention,
+                        "two days without the NAS: attention")
+    }
+
+    /// The whole history moves with the image: same snapshots, same password, old disk intact,
+    /// and no backup may start meanwhile.
+    func test_historyMovesToTheNewPlaceAndTheOldOneIsUntouched() throws {
+        let box = try safety.makeSandbox(); defer { safety.cleanup(box) }
+        let oldDisk = box.root.appendingPathComponent("old-disk")
+        let nas = box.root.appendingPathComponent("nas-share")
+        try FileManager.default.createDirectory(at: oldDisk, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: nas, withIntermediateDirectories: true)
+        let id = String(UUID().uuidString.prefix(6)).lowercased()
+        let current = EncryptedStore.Setup(container: oldDisk.appendingPathComponent(EncryptedStore.imageName).path,
+                                           volume: "MB4DMove-\(id)")
+        let password = "una frase lunga"
+        defer { EncryptedStore.close(current, force: true) }
+        try EncryptedStore.create(current, password: password, sizeBytes: 2 * 1_073_741_824)
+        try EncryptedStore.writeVolumeMarker(current)
+        try EncryptedStore.open(current, password: password)
+        let dest = URL(fileURLWithPath: current.destination)
+        try FileManager.default.createDirectory(at: dest, withIntermediateDirectories: true)
+        try safety.makeSnapshot(dest, "2026-11-28_000000", complete: true)
+        try safety.makeSnapshot(dest, "2026-11-29_000000", complete: true)
+        let oldBands = try FileManager.default.contentsOfDirectory(atPath: current.container + "/bands").sorted()
+
+        var cfg = safety.config(box, sources: ["data"])
+        cfg.encryption = EncryptionConfig(container: current.container, volume: current.volume)
+        cfg.destination.path = current.destination
+        let inspection = DestinationMove.inspect(folder: nas, current: cfg)
+        try expectEqual(inspection.choices, [.copyHistory, .startFresh], "an empty place offers copy or fresh start")
+        try expect(inspection.historyBytes > 0, "history size measured")
+
+        final class Seen: @unchecked Sendable { var movingDuringCopy = false; var progress = 0 }
+        let seen = Seen()
+        let share = NetworkShare(host: "unas.local", share: "nas-share", user: "roberto")
+        let moved = try DestinationMove.apply(.copyHistory, folder: nas, share: share, config: cfg, password: password,
+                                              progress: { _, _ in
+                                                  seen.progress += 1
+                                                  if DestinationMove.isMoving { seen.movingDuringCopy = true }
+                                              })
+        let copied = EncryptedStore.Setup(container: moved.encryption.container, volume: moved.encryption.volume)
+        defer { EncryptedStore.close(copied, force: true) }
+        try expectEqual(moved.encryption.container, nas.appendingPathComponent(EncryptedStore.imageName).path, "image on the NAS")
+        try expectEqual(moved.encryption.share, share.url, "the share is remembered")
+        try expectEqual(moved.destination.path, current.destination, "same volume name, same backup folder")
+        try expectEqual(moved.source.paths, cfg.source.paths, "sources unchanged")
+        try expect(EncryptedStore.isOpen(copied), "the copy is open")
+        try expectEqual(SnapshotCatalog.list(at: URL(fileURLWithPath: copied.destination)).map(\.name),
+                        ["2026-11-29_000000", "2026-11-28_000000"], "every snapshot came along")
+        try expect(seen.progress > 0 && seen.movingDuringCopy, "progress reported while backups were held back")
+        try expect(!DestinationMove.isMoving, "backups allowed again afterwards")
+        try expect(!FileManager.default.fileExists(atPath: DestinationMove.partial(in: nas).path), "no partial copy left")
+        try expectEqual(try FileManager.default.contentsOfDirectory(atPath: current.container + "/bands").sorted(), oldBands,
+                        "the old disk's image is untouched")
+
+        // Moving onto the image that is already there: it is used, not copied again.
+        EncryptedStore.close(copied)
+        let again = DestinationMove.inspect(folder: nas, current: cfg)
+        try expectEqual(again.choices, [.useExisting], "an existing backup is offered as it is")
+        try expectEqual(again.existingVolume, current.volume, "and recognised")
+    }
+
+    private func storeConfig(share: NetworkShare, folder: URL) -> Config {
+        var cfg = Config(source: SourceConfig(paths: []), destination: DestinationConfig(path: "/Volumes/MB4D-none/MacBackup4Dev"),
+                         exclude: ExcludeConfig(patterns: []), retention: RetentionConfig())
+        cfg.encryption = EncryptionConfig(container: folder.appendingPathComponent(EncryptedStore.imageName).path,
+                                          volume: "MB4D-none-\(UUID().uuidString.prefix(6))", share: share.url)
+        return cfg
+    }
+
+    private func unwrap<T>(_ value: T?, _ what: String) throws -> T {
+        guard let value else { throw TestFailure.failed("missing: \(what)") }
+        return value
+    }
+}

@@ -21,8 +21,51 @@ struct ProtectionSummary: Equatable {
     var filesInLastComplete: Int64? = nil
     var lastCompleteFinishedDate: Date? = nil
 
+    /// What the summary needs of one snapshot. Kept on the Mac (`cachePath`) so the menu still
+    /// knows "protected since when" while a NAS destination is disconnected between backups.
+    struct Brief: Codable, Equatable {
+        var name: String
+        var timestamp: Date
+        var state: SnapshotState
+        var reasons: [String]
+        var shrink: Bool
+        var repos: Int
+        var databases: Int
+        var files: Int64?
+        var finishedAt: String?
+    }
+
+    static func briefs(destination: URL) -> [Brief] {
+        SnapshotCatalog.list(at: destination).map { info in
+            Brief(name: info.name, timestamp: info.timestamp, state: info.state,
+                  reasons: info.manifest?.incompleteReasons ?? [], shrink: info.manifest?.shrinkWarning != nil,
+                  repos: info.manifest?.git.filter { $0.bundle != nil }.count ?? 0,
+                  databases: info.manifest?.databases.reduce(0) { $0 + $1.savedDatabaseCount } ?? 0,
+                  files: info.manifest?.filesProcessed, finishedAt: info.manifest?.finishedAt)
+        }
+    }
+
+    static var cachePath: String { EncryptedStore.stateDirectory + "/protection.json" }
+
+    /// Newest first; only what the summary reads (the newest complete one and two weeks).
+    static func saveCache(_ briefs: [Brief], now: Date = Date(), path: String = cachePath) {
+        let cutoff = now.addingTimeInterval(-15 * 86_400)
+        let complete = briefs.first { $0.state == .complete }
+        let kept = briefs.filter { $0.timestamp >= cutoff || $0.name == complete?.name }
+        guard let data = try? JSONEncoder().encode(kept) else { return }
+        try? data.write(to: URL(fileURLWithPath: path), options: .atomic)
+    }
+
+    static func cachedBriefs(path: String = cachePath) -> [Brief]? {
+        guard let data = FileManager.default.contents(atPath: path) else { return nil }
+        return try? JSONDecoder().decode([Brief].self, from: data)
+    }
+
     static func build(destination: URL, now: Date = Date(), staleAfter: TimeInterval = 36 * 3600) -> ProtectionSummary {
-        let all = SnapshotCatalog.list(at: destination)
+        build(briefs: briefs(destination: destination), now: now, staleAfter: staleAfter)
+    }
+
+    static func build(briefs all: [Brief], now: Date = Date(), staleAfter: TimeInterval = 36 * 3600) -> ProtectionSummary {
         let complete = all.first { $0.state == .complete }
         let latest = all.first
         let cal = Calendar.current
@@ -40,13 +83,13 @@ struct ProtectionSummary: Equatable {
         var s = ProtectionSummary(level: .unprotected, headline: "", detail: "", lastComplete: complete?.name,
                                   lastCompleteDate: complete?.timestamp,
                                   latestIsIncomplete: latest?.state == .incomplete,
-                                  latestReasons: latest?.manifest?.incompleteReasons ?? [],
-                                  looksLikeNewMac: latest?.manifest?.shrinkWarning != nil,
+                                  latestReasons: latest?.reasons ?? [],
+                                  looksLikeNewMac: latest?.shrink == true,
                                   days: days,
-                                  reposWithSavedCommits: complete?.manifest?.git.filter { $0.bundle != nil }.count ?? 0,
-                                  databasesSaved: complete?.manifest?.databases.reduce(0) { $0 + $1.savedDatabaseCount } ?? 0,
-                                  filesInLastComplete: complete?.manifest?.filesProcessed)
-        if let finishedAt = complete?.manifest?.finishedAt {
+                                  reposWithSavedCommits: complete?.repos ?? 0,
+                                  databasesSaved: complete?.databases ?? 0,
+                                  filesInLastComplete: complete?.files)
+        if let finishedAt = complete?.finishedAt {
             s.lastCompleteFinishedDate = ISO8601DateFormatter().date(from: finishedAt)
         }
 

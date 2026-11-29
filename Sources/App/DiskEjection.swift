@@ -46,6 +46,7 @@ enum DiskEjection {
         backupRunning: (EncryptedStore.Setup?) -> Bool = { backupLockIsLive($0) },
         flush: () -> Void = { _ = Shell.run("/bin/sync", [], timeout: 120) },
         storeOnly: Bool = false,
+        network: Bool = false,
         progress: (EjectionPhase) -> Void
     ) -> EjectionPhase {
         let indexers: Set<String> = ["mds", "mds_stores", "mdworker_shared", "fseventsd",
@@ -85,7 +86,8 @@ enum DiskEjection {
         }
         if storeOnly { return .succeeded }
         progress(.ejecting)
-        var result = diskutil(["eject", disk.path])
+        // A NAS shared folder has no disk to eject: it is unmounted.
+        var result = diskutil(network ? ["unmount", disk.path] : ["eject", disk.path])
         var holders = ""
         if !result.ok {
             holders = processesUsing(disk.path)

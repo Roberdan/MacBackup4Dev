@@ -70,6 +70,7 @@ struct TestRunner {
         let stages = NewMacStageTests()
         let onboarding = OnboardingTests()
         let encryption = EncryptionTests()
+        let nas = NASTests()
         let homeRewrite = HomeRewriteTests()
         let optimization = BackupOptimizationTests()
         let ejection = EjectionTests()
@@ -276,6 +277,11 @@ struct TestRunner {
             ("Rename.scheduleKeepsWrapper", onboarding.test_legacyScheduleKeepsWrapperAndFlags),
             ("Onboarding.credentialFolder", onboarding.test_folderWithACredentialIsACredential),
             ("Recovery.appKeptCurrent", onboarding.test_recoveryAppIsKeptCurrent),
+            ("NAS.addresses", nas.test_shareAddressesAreUnderstoodInEveryForm),
+            ("NAS.connectOnlyWhenReachable", nas.test_nasIsConnectedOnlyWhenItAnswers),
+            ("NAS.configKeepsShare", nas.test_configKeepsTheShare),
+            ("NAS.summaryWithoutNAS", nas.test_summaryWithoutTheNASStillAges),
+            ("NAS.historyMoves", nas.test_historyMovesToTheNewPlaceAndTheOldOneIsUntouched),
             ("Encryption.passwordRules", encryption.test_passwordRules),
             ("Encryption.keychainStatus", encryption.test_keychainStatusFailsClosed),
             ("Encryption.isolatedState", encryption.test_stateDirectoryIsolatesLocksAndMarkers),

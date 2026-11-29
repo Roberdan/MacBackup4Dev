@@ -41,6 +41,8 @@ swiftc \
     -framework UserNotifications \
     -framework ServiceManagement \
     -framework IOKit \
+    -framework NetFS \
+    -framework Network \
     -o build/MacBackup4DevTests \
     "${SOURCES[@]}" "${TESTS[@]}"
 

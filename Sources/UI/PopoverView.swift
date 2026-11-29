@@ -107,17 +107,25 @@ struct PopoverView: View {
     @ViewBuilder
     private func diskPill(_ config: Config) -> some View {
         let (free, total) = DiskDiagnostics.diskSpace(at: config.diskURL.path)
-        let vol = config.diskURL.lastPathComponent
-        HStack(spacing: 5) {
-            Image(systemName: total > 0 ? "externaldrive.fill" : "externaldrive.badge.xmark")
-                .font(.system(size: 10))
-            Text(total > 0 ? "\(vol) · \(Fmt.formatBytes(free))" : "\(vol) assente")
-                .font(.system(size: 11, weight: .medium))
+        let nas = config.encryption.networkShare
+        let vol = nas.map { NetworkShare.displayHost($0.host) } ?? config.diskURL.lastPathComponent
+        // A NAS is disconnected between backups on purpose: not shown as missing.
+        let symbol = nas != nil ? "server.rack" : (total > 0 ? "externaldrive.fill" : "externaldrive.badge.xmark")
+        let label = total > 0 ? "\(vol) · \(Fmt.formatBytes(free))" : (nas != nil ? "NAS · \(vol)" : "\(vol) assente")
+        Button { state.onRequestDestination?() } label: {
+            HStack(spacing: 5) {
+                Image(systemName: symbol).font(.system(size: 10))
+                Text(label).font(.system(size: 11, weight: .medium))
+            }
+            .foregroundColor(total > 0 ? (free < 10 * 1_073_741_824 ? Look.orange : Look.secondaryText)
+                             : (nas != nil ? Look.secondaryText : Look.red))
+            .padding(.horizontal, 9).padding(.vertical, 5)
+            .background(Capsule().fill(Look.glass))
+            .overlay(Capsule().stroke(Look.glassStroke, lineWidth: 1))
         }
-        .foregroundColor(total > 0 ? (free < 10 * 1_073_741_824 ? Look.orange : Look.secondaryText) : Look.red)
-        .padding(.horizontal, 9).padding(.vertical, 5)
-        .background(Capsule().fill(Look.glass))
-        .overlay(Capsule().stroke(Look.glassStroke, lineWidth: 1))
+        .buttonStyle(.plain)
+        .help("Disco di backup: cambia disco o passa a un NAS")
+        .accessibilityLabel("Disco di backup: \(label)")
     }
 
     // MARK: - Hero: one ring, one sentence
@@ -648,12 +656,16 @@ struct PopoverView: View {
             Tile(id: "Pianificazione\n\(state.scheduleLabel)", icon: "clock.fill", tint: Look.blue,
                  enabled: state.onRequestScheduleMenu != nil, action: { state.onRequestScheduleMenu?() }),
             Tile(id: "Libera spazio", icon: "trash.fill", tint: Look.orange,
-                 enabled: !state.isRunning && state.config != nil && state.appState != .diskAbsent,
+                 enabled: !state.isRunning && state.config != nil && state.appState != .diskAbsent
+                    && (!state.usesNAS || state.cachedBackupAccessible),
                  action: { state.onRequestCleanupMenu?() }),
             Tile(id: "Apri backup", icon: "folder.fill", tint: Look.green, enabled: state.canOpenBackupFolder,
                  action: { state.onRequestOpenFolder?() }),
-            Tile(id: "Espelli disco", icon: "eject.fill", tint: Color.gray, enabled: !state.isRunning && state.appState != .diskAbsent,
+            Tile(id: state.usesNAS ? "Scollega NAS" : "Espelli disco", icon: "eject.fill", tint: Color.gray,
+                 enabled: !state.isRunning && state.appState != .diskAbsent && (!state.usesNAS || state.cachedBackupAccessible),
                  action: { state.onRequestEject?() }),
+            Tile(id: "Disco o NAS", icon: "externaldrive.connected.to.line.below.fill", tint: Look.violet,
+                 enabled: !state.isRunning && state.config != nil, action: { state.onRequestDestination?() }),
             Tile(id: "Avvia al login\n\(state.loginItemLabel)", icon: "power.circle", tint: Look.blue,
                  enabled: state.onRequestLoginItem != nil, action: { state.onRequestLoginItem?() }),
         ]

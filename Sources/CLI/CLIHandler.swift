@@ -71,6 +71,9 @@ enum CLIHandler {
             case "render-menu":
                 let dir = subArgs.first ?? FileManager.default.temporaryDirectory.path
                 try MainActor.assumeIsolated { try renderMenu(to: dir) }
+            case "render-destination":
+                let dir = subArgs.first ?? FileManager.default.temporaryDirectory.path
+                try MainActor.assumeIsolated { try renderDestination(to: dir) }
             default:
                 printError("Unknown command: \(command)")
                 printUsage()
@@ -264,6 +267,16 @@ enum CLIHandler {
                         notify(title: "Backup incompleto", body: r.manifest.incompleteReasons.first ?? "Apri il menu per i dettagli.")
                     }
                 }
+            }
+            catch DestinationMove.MoveError.moving where scheduled {
+                print(DestinationMove.MoveError.moving.localizedDescription)
+                Log.info("Scheduled backup skipped: the backups are being moved")
+            }
+            catch let away as NAS.Failure where scheduled && away.isUnreachable {
+                // Away from home: not a failure. The next scheduled run (or the menu, when the
+                // NAS answers again) does the backup.
+                print(away.localizedDescription)
+                Log.info("Scheduled backup skipped: \(away.localizedDescription)")
             }
             catch {
                 box.error = error

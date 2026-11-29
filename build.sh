@@ -14,7 +14,7 @@ if [ -z "${DEVELOPER_DIR:-}" ] && [[ "$(xcode-select -p 2>/dev/null)" == *Comman
 fi
 
 APP_NAME="MacBackup4Dev"
-VERSION="${VERSION:-4.3.15}"
+VERSION="${VERSION:-4.4.0}"
 BUILD_DIR="build"
 APP_BUNDLE="$BUILD_DIR/$APP_NAME.app"
 BINARY="$BUILD_DIR/$APP_NAME"
@@ -51,6 +51,8 @@ swiftc \
     -framework UserNotifications \
     -framework ServiceManagement \
     -framework IOKit \
+    -framework NetFS \
+    -framework Network \
     -o "$BINARY" \
     $SWIFT_FILES
 

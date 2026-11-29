@@ -1,6 +1,7 @@
 # Plan: back up to the UniFi NAS (UNAS)
 
-Status: proposed 2026-11-28, waiting for the NAS. Today's destination: encrypted sparsebundle
+Status: Phase 2 built in 4.4.0 (2026-11-29) before the NAS arrived; Phase 0 measurements and
+the first real move wait for the NAS. Phase 3 still open. Today's destination: encrypted sparsebundle
 `MacBackup4Dev.sparsebundle` on the USB disk `RoberdanBCK` (1.0 TB used of 1.8 TB, 2.46 M
 files per snapshot, ~110 snapshots of history).
 

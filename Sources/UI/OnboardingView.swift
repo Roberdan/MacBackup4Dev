@@ -37,6 +37,30 @@ final class OnboardingModel: ObservableObject {
     @Published var password = ""
     @Published var confirm = ""
 
+    /// NAS on the local network: the backups can go to one of its shared folders (4.4).
+    let nasBrowser = NASBrowser()
+    @Published var nasAddress = ""
+    @Published var nasConnecting: String?
+    @Published var nasError = ""
+
+    func connectNAS(_ host: String) {
+        let host = host.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !host.isEmpty, nasConnecting == nil else { return }
+        nasConnecting = host
+        nasError = ""
+        NAS.connectInteractively(host: host) { [weak self] point, error in
+            guard let self else { return }
+            self.nasConnecting = nil
+            self.refreshDisks()
+            if let point {
+                NAS.markMountedByApp(NAS.share(at: point))
+                self.volume = self.volumes.first { $0.standardized.path == point.standardized.path } ?? self.volume
+            } else if let error {
+                self.nasError = "Collegamento non riuscito: \(error)"
+            }
+        }
+    }
+
     var onFinish: ((Config, Int??) -> Void)?
     var onRestoreNewMac: ((URL) -> Void)?
     /// New Mac: the adopted store becomes this Mac's backup (so it keeps backing up into it).
@@ -70,7 +94,8 @@ final class OnboardingModel: ObservableObject {
                                     destination: DestinationConfig(path: setup.destination),
                                     exclude: ExcludeConfig(patterns: defaultExcludePatterns),
                                     retention: RetentionConfig())
-                config.encryption = EncryptionConfig(container: setup.container, volume: setup.volume)
+                config.encryption = EncryptionConfig(container: setup.container, volume: setup.volume,
+                                                     share: NAS.share(at: URL(fileURLWithPath: setup.container).deletingLastPathComponent())?.url ?? "")
                 config.databases.postgres = manifest?.databases.filter { $0.kind == "postgres" }.map(\.source) ?? []
                 DispatchQueue.main.async {
                     self.typedKey = ""
@@ -110,7 +135,8 @@ final class OnboardingModel: ObservableObject {
             do {
                 let setup = try EncryptedStore.createOrAdopt(on: volume, password: password)
                 var config = DevEnvironment.config(from: scan, selected: selected, backupPath: setup.destination)
-                config.encryption = EncryptionConfig(container: setup.container, volume: setup.volume)
+                config.encryption = EncryptionConfig(container: setup.container, volume: setup.volume,
+                                                     share: NAS.share(at: volume)?.url ?? "")
                 DispatchQueue.main.async {
                     self.preparing = false
                     self.password = ""; self.confirm = ""
@@ -295,7 +321,7 @@ struct OnboardingView: View {
             ForEach(model.volumes, id: \.self) { vol in
                 HStack {
                     Image(systemName: model.volume == vol ? "largecircle.fill.circle" : "circle").foregroundColor(.accentColor)
-                    Image(systemName: "externaldrive")
+                    Image(systemName: NAS.share(at: vol) == nil ? "externaldrive" : "server.rack")
                     VStack(alignment: .leading) {
                         Text(vol.lastPathComponent).font(.body.weight(.medium))
                         Text(diskDetail(vol)).font(.caption).foregroundColor(.secondary)
@@ -306,6 +332,7 @@ struct OnboardingView: View {
                 .onTapGesture { model.volume = vol }
             }
             Button("Aggiorna") { model.refreshDisks() }
+            OnboardingNASSection(model: model, browser: model.nasBrowser)
             Spacer()
             footer(back: .choose, next: .schedule, nextTitle: "Avanti", nextEnabled: model.volume != nil)
         }
@@ -397,4 +424,37 @@ final class OnboardingWindowController: NSWindowController {
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+}
+
+/// "Oppure un NAS": the NAS found on the network and an address field. macOS's own window asks
+/// for the NAS password and shows its shared folders; the chosen one joins the list above.
+struct OnboardingNASSection: View {
+    @ObservedObject var model: OnboardingModel
+    @ObservedObject var browser: NASBrowser
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Oppure un NAS").font(.headline).padding(.top, 6)
+            ForEach(browser.names, id: \.self) { name in
+                HStack {
+                    Image(systemName: "server.rack").foregroundColor(.secondary)
+                    Text(name)
+                    Spacer()
+                    if model.nasConnecting == NASBrowser.host(forService: name) { ProgressView().controlSize(.small) }
+                    Button("Collega…") { model.connectNAS(NASBrowser.host(forService: name)) }.disabled(model.nasConnecting != nil)
+                }
+            }
+            HStack {
+                TextField("Indirizzo del NAS (per esempio unas.local)", text: $model.nasAddress)
+                    .textFieldStyle(.roundedBorder)
+                    .onSubmit { model.connectNAS(model.nasAddress) }
+                Button("Collega…") { model.connectNAS(model.nasAddress) }
+                    .disabled(model.nasAddress.trimmingCharacters(in: .whitespaces).isEmpty || model.nasConnecting != nil)
+            }
+            Text("Scegli «Ricorda la password nel Portachiavi»: serve ai backup notturni.")
+                .font(.caption).foregroundColor(.secondary)
+            if !model.nasError.isEmpty { Text(model.nasError).font(.caption).foregroundColor(.orange) }
+        }
+        .onAppear { browser.start() }
+    }
 }
