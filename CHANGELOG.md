@@ -65,6 +65,24 @@
   no `Contents` folder, only a `Wrapper` and a `WrappedBundle` link; they are now listed as apps
   to reinstall from the App Store, with their real identifier and version.
 
+## [4.3.12] - 2026-11-16
+
+### Added
+- The date and time of the last complete backup are shown large in the menu and stay visible
+  during a running backup, after a stop, after an error and with the disk disconnected; older
+  snapshots that only know their start time say so.
+
+## [4.3.11] - 2026-11-16
+
+### Fixed
+- Telemetry databases that Electron apps keep next to their profile (beside `Local State` and
+  `Preferences`) are recognised like the Chromium ones: not proposed, skipped at capture and
+  removed from the settings. User databases are still saved.
+
+### Added
+- Cleanup can keep the last seven days (`prune --older-than 7d`) and can target chosen old
+  snapshots (`--snapshot NAME`); recent, protected, missing or duplicate names are refused.
+
 ## [4.3.10] - 2026-11-05
 
 ### Fixed
