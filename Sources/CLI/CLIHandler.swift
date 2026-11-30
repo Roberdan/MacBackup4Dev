@@ -401,11 +401,15 @@ enum CLIHandler {
                         let left = state.remainingSeconds.map { " · about \(Int($0 / 60)) min left" } ?? ""
                         print("  \(state.done.count)/\(state.count) removed · \(Int(state.fraction * 100))%\(left)")
                     }
-                    CleanupJob.clear()
+                    CleanupJob.finish()
                     pruned = final.done
                     let free = BackupEngine.diskFreeSpace(at: destination.path)
                     print("Freed: \(BackupEngine.formatBytes(free > final.freeAtStart ? free - final.freeAtStart : 0)) "
                           + "(free now: \(BackupEngine.formatBytes(free)))")
+                } catch CleanupJob.Stop.busy {
+                    // The app is already removing: the plan saved above joined it.
+                    print(yellow("The app is already cleaning up: these snapshots were added to its job."))
+                    return
                 } catch let stopped as CleanupJob.Stop {
                     let state = CleanupJob.load()
                     print(yellow("Cleanup paused (\(stopped)): \(state?.done.count ?? 0) of \(state?.count ?? 0) removed. "

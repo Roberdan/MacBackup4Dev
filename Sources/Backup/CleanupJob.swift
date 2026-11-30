@@ -23,6 +23,8 @@ enum CleanupJob {
         /// Seconds spent removing, for the estimate (pauses and waits do not count).
         var activeSeconds: Double = 0
         var freeAtStart: UInt64
+        /// Files of each planned snapshot (a later plan adds only the new ones to `totalFiles`).
+        var fileCounts: [String: Int64]? = nil
 
         var count: Int { pending.count + done.count + (current == nil ? 0 : 1) }
         var fraction: Double {
@@ -65,17 +67,26 @@ enum CleanupJob {
     static func plan(destination: URL, cutoff: Date, names: [String], now: Date = Date()) -> State {
         let backups = (try? RetentionManager.readBackups(at: destination)) ?? []
         let chosen = backups.filter { names.contains($0.name) }.sorted { $0.timestamp < $1.timestamp }
-        let files = chosen.reduce(Int64(0)) { sum, backup in sum + (SnapshotManifest.read(from: backup.url)?.filesDiscovered ?? 0) }
-        return State(destination: destination.path, cutoff: cutoff, pending: chosen.map(\.name), totalFiles: files,
-                     startedAt: now, freeAtStart: BackupEngine.diskFreeSpace(at: destination.path))
+        var counts: [String: Int64] = [:]
+        for backup in chosen { counts[backup.name] = SnapshotManifest.read(from: backup.url)?.filesDiscovered ?? 0 }
+        return State(destination: destination.path, cutoff: cutoff, pending: chosen.map(\.name),
+                     totalFiles: counts.values.reduce(0, +), startedAt: now,
+                     freeAtStart: BackupEngine.diskFreeSpace(at: destination.path), fileCounts: counts)
     }
 
     /// A new plan joins a saved one for the same backups (what was removed stays counted).
     static func merge(_ new: State, into earlier: State?) -> State {
         guard let earlier, earlier.destination == new.destination else { return new }
         var merged = earlier
-        merged.pending = earlier.pending + new.pending.filter { !earlier.pending.contains($0) && !earlier.done.contains($0) && $0 != earlier.current }
-        merged.totalFiles = earlier.totalFiles + new.totalFiles
+        let added = new.pending.filter { !earlier.pending.contains($0) && !earlier.done.contains($0) && $0 != earlier.current }
+        merged.pending = earlier.pending + added
+        // Only what is really new: the snapshots still pending are already counted (review 4.5).
+        if let counts = new.fileCounts {
+            merged.totalFiles = earlier.totalFiles + added.reduce(0) { $0 + (counts[$1] ?? 0) }
+            merged.fileCounts = (earlier.fileCounts ?? [:]).merging(counts) { old, _ in old }
+        } else if !added.isEmpty {
+            merged.totalFiles = earlier.totalFiles + new.totalFiles
+        }
         merged.cutoff = max(earlier.cutoff, new.cutoff)
         merged.pausedByUser = false
         return merged
@@ -87,6 +98,27 @@ enum CleanupJob {
         guard fd >= 0 else { return false }
         defer { close(fd) }
         if flock(fd, LOCK_EX | LOCK_NB) == 0 { flock(fd, LOCK_UN); return false }
+        return true
+    }
+
+    /// The saved plan is the truth for what the user controls (pause, what is left, a plan added
+    /// meanwhile); the running job owns what it did. Read before every step and every save, so
+    /// "Pausa" and "Annulla il resto" from the menu are never overwritten (review 4.5).
+    static func sync(_ state: State) -> State {
+        guard let disk = load(), disk.destination == state.destination else { return state }
+        var merged = state
+        merged.pending = disk.pending.filter { !state.done.contains($0) && $0 != state.current }
+        merged.pausedByUser = disk.pausedByUser
+        merged.totalFiles = max(state.totalFiles, disk.totalFiles)
+        merged.fileCounts = disk.fileCounts ?? state.fileCounts
+        return merged
+    }
+
+    /// Clears the plan only when nothing was added since the job's last look; true when cleared.
+    @discardableResult
+    static func finish() -> Bool {
+        if let disk = load(), !disk.pending.isEmpty || disk.current != nil { return false }
+        clear()
         return true
     }
 
@@ -119,6 +151,7 @@ enum CleanupJob {
             defer {
                 state.removedFiles = base + lock.withLock { box.removed }
                 state.activeSeconds += Date().timeIntervalSince(began)
+                state = sync(state)
                 save(state)
             }
             return try SnapshotRemoval.remove(url, isCancelled: isCancelled, onRemoved: { removed in
@@ -151,8 +184,10 @@ enum CleanupJob {
             Log.info("Pruned: \(current)")
         }
 
-        while let name = state.pending.first {
-            if isCancelled() { throw Stop.interrupted }
+        while true {
+            state = sync(state)
+            guard let name = state.pending.first else { break }
+            if isCancelled() || state.pausedByUser { throw Stop.interrupted }
             guard BackupEngine.isVolumeReallyMounted(destination.path) else { throw Stop.diskAbsent }
             // Rename under the destination lock, with the same checks as the preview: never the
             // newest snapshot, never a protected one (the 3 newest complete, referenced apps).
@@ -165,7 +200,7 @@ enum CleanupJob {
                 guard let backup = backups.dropFirst().first(where: { $0.name == name }),
                       backup.timestamp < state.cutoff, !protected.contains(name) else {
                     // Gone already, or no longer eligible: skip it, do not delete it.
-                    state.pending.removeFirst()
+                    state.pending.removeAll { $0 == name }
                     save(state)
                     continue
                 }
@@ -174,7 +209,7 @@ enum CleanupJob {
             } catch BackupError.lockExists {
                 throw Stop.busy
             }
-            state.pending.removeFirst()
+            state.pending.removeAll { $0 == name }
             state.current = name
             save(state)
             Log.info("Cleanup: removing \(name)")
@@ -183,6 +218,7 @@ enum CleanupJob {
             guard finished else { throw Stop.interrupted }
             state.done.append(name)
             state.current = nil
+            state = sync(state)
             save(state)
             Log.info("Pruned: \(name)")
             progress(state)

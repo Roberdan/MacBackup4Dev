@@ -730,7 +730,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 switch outcome {
                 case .success(let final):
                     self.cleanupFailures = 0
-                    CleanupJob.clear()
+                    // A plan added at the last moment keeps the job alive: the next poll goes on.
+                    guard CleanupJob.finish() else { self.uiState.cleanupJob = CleanupJob.load(); return }
                     self.uiState.cleanupJob = nil
                     let freed = Fmt.formatBytes(self.cleanupFreedBytes(final))
                     Log.info("Cleanup finished: \(final.done.count) snapshots removed, \(freed) freed")

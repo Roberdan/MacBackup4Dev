@@ -302,6 +302,7 @@ struct TestRunner {
             ("NewUser.guessOldHome", homeRewrite.test_oldHomeGuessedForOlderSnapshots),
             ("CleanupJob.parallelRemoval", cleanupJob.test_parallelRemovalStopsAndResumesWithoutTouchingSharedFiles),
             ("CleanupJob.pauseResume", cleanupJob.test_jobPausesResumesAndKeepsProtectedSnapshots),
+            ("CleanupJob.menuControls", cleanupJob.test_menuControlsWinOverTheRunningJob),
             ("CleanupJob.merge", cleanupJob.test_newPlanJoinsTheSavedOne),
             ("Cleanup.ageBoundaries", cleanup.test_ageBoundariesAndPreview),
             ("Cleanup.onlySnapshots", cleanup.test_latestAndNonSnapshotsSurvive),

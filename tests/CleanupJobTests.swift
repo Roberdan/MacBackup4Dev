@@ -70,6 +70,46 @@ final class CleanupJobTests {
         catch CleanupJob.Stop.diskAbsent {}
     }
 
+    /// The menu's "Pausa" and "Annulla il resto" act on the saved plan while the job runs:
+    /// the job must obey them, never overwrite them (review 4.5).
+    func test_menuControlsWinOverTheRunningJob() throws {
+        let box = try safety.makeSandbox(); defer { safety.cleanup(box) }
+        let dest = URL(fileURLWithPath: box.dest)
+        try fm.createDirectory(at: dest, withIntermediateDirectories: true)
+        let old = ["2026-10-01_000000", "2026-10-02_000000", "2026-10-03_000000", "2026-10-04_000000"]
+        let recent = ["2026-11-27_000000", "2026-11-28_000000", "2026-11-29_000000"]
+        for name in old + recent { try safety.makeSnapshot(dest, name, complete: true) }
+        let cutoff = try unwrap(RetentionManager.parseBackupName("2026-11-20_000000"))
+        defer { CleanupJob.clear() }
+
+        // "Pausa" saved while the job runs: it stops and the saved plan stays paused.
+        CleanupJob.save(CleanupJob.plan(destination: dest, cutoff: cutoff, names: old))
+        do {
+            _ = try CleanupJob.run(try unwrap(CleanupJob.load()), isCancelled: { false }) { state in
+                guard state.done.count == 1, var saved = CleanupJob.load(), !saved.pausedByUser else { return }
+                saved.pausedByUser = true
+                CleanupJob.save(saved)
+            }
+            try fail("a pause from the menu must stop the job")
+        } catch CleanupJob.Stop.interrupted {}
+        try expect(try unwrap(CleanupJob.load()).pausedByUser, "still paused after the job saved its progress")
+        try expect(fm.fileExists(atPath: dest.appendingPathComponent(old[1]).path), "nothing more removed")
+
+        // "Annulla il resto": the job finishes and keeps the others.
+        var resumed = try unwrap(CleanupJob.load())
+        resumed.pausedByUser = false
+        CleanupJob.save(resumed)
+        let final = try CleanupJob.run(resumed, isCancelled: { false }) { state in
+            guard state.done.count == 2, var saved = CleanupJob.load(), !saved.pending.isEmpty else { return }
+            saved.pending = []
+            CleanupJob.save(saved)
+        }
+        try expectEqual(final.done, Array(old.prefix(2)), "only what was already decided")
+        try expect(fm.fileExists(atPath: dest.appendingPathComponent(old[2]).path)
+                   && fm.fileExists(atPath: dest.appendingPathComponent(old[3]).path), "the rest is kept")
+        try expect(CleanupJob.finish(), "nothing left: plan cleared")
+    }
+
     func test_newPlanJoinsTheSavedOne() throws {
         let cutoff = Date()
         var earlier = CleanupJob.State(destination: "/Volumes/X/MacBackup4Dev", cutoff: cutoff.addingTimeInterval(-86_400),
@@ -77,6 +117,9 @@ final class CleanupJobTests {
         earlier.done = ["a"]; earlier.removedFiles = 10; earlier.pausedByUser = true
         let new = CleanupJob.State(destination: earlier.destination, cutoff: cutoff, pending: ["a", "c", "d"],
                                    totalFiles: 30, startedAt: Date(), freeAtStart: 9)
+        var counted = new
+        counted.fileCounts = ["a": 10, "c": 10, "d": 10]
+        try expectEqual(CleanupJob.merge(counted, into: earlier).totalFiles, 30, "only the new snapshot's files are added")
         let merged = CleanupJob.merge(new, into: earlier)
         try expectEqual(merged.pending, ["b", "c", "d"], "no duplicates, nothing removed twice")
         try expectEqual(merged.removedFiles, 10, "progress kept")
