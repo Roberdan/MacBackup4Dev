@@ -61,6 +61,8 @@ struct Config {
         out.append("daily = \(retention.daily)")
         out.append("weekly = \(retention.weekly)")
         out.append("monthly = \(retention.monthly)")
+        out.append("max_gb = \(retention.maxGB)")
+        out.append("min_days = \(retention.minDays)")
         out.append("")
         if let setup = encryption.setup {
             out.append("[encryption]")
@@ -200,6 +202,8 @@ struct Config {
         case "retention.daily": config.retention.daily = intValue
         case "retention.weekly": config.retention.weekly = intValue
         case "retention.monthly": config.retention.monthly = intValue
+        case "retention.max_gb": config.retention.maxGB = intValue
+        case "retention.min_days": config.retention.minDays = intValue
         default: break
         }
     }
@@ -351,6 +355,10 @@ struct RetentionConfig {
     var daily: UInt32 = 30
     var weekly: UInt32 = 52
     var monthly: UInt32 = 0
+    /// Most space the backups may use, in GB (0 = no limit, 4.6). Beyond it the oldest go.
+    var maxGB: UInt32 = 0
+    /// Days never deleted to stay under the limit, whatever the space.
+    var minDays: UInt32 = 7
 }
 
 /// Missing keys, including older label-based configurations, default to exclusion.

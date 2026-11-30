@@ -107,6 +107,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     private var encryptionModel: EncryptionSetupModel?
     private var destinationWC: DestinationWindowController?
     private var destinationModel: DestinationModel?
+    private var spaceLimitWC: SpaceLimitWindowController?
+    private var spaceLimitChecking = false
+    private var spaceLimitWarned: Date?
     /// A NAS connected by the app for a restore is released after this long without use.
     private var lastNASUse = Date.distantPast
     private var nasConnecting = false
@@ -603,8 +606,79 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             item.tag = age.rawValue
             menu.addItem(item)
         }
+        menu.addItem(.separator())
+        let limit = config?.retention.maxGB ?? 0
+        let limitItem = NSMenuItem(title: limit > 0 ? "Limite di spazio: \(limit) GB…" : "Limite di spazio…",
+                                   action: #selector(spaceLimitMenuAction), keyEquivalent: "")
+        limitItem.target = self
+        menu.addItem(limitItem)
         if let button = statusItem.button {
             menu.popUp(positioning: nil, at: NSPoint(x: 0, y: button.frame.height + 4), in: button)
+        }
+    }
+
+    @objc private func spaceLimitMenuAction() { showSpaceLimit() }
+
+    // MARK: - Space limit (4.6)
+
+    private func showSpaceLimit() {
+        guard let config = freshConfig() else { return }
+        popover.performClose(nil)
+        if let wc = spaceLimitWC, wc.window?.isVisible == true {
+            wc.window?.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true); return
+        }
+        let model = SpaceLimitModel(config: config)
+        model.onSave = { [weak self] gb, days in
+            guard let self, var fresh = self.freshConfig() else { return }
+            fresh.retention.maxGB = gb
+            fresh.retention.minDays = days
+            do {
+                try fresh.save(to: Config.defaultPath)
+                self.config = try Config.load(from: Config.defaultPath)
+            } catch {
+                self.sendNotification(title: "Limite non salvato", body: error.localizedDescription)
+                return
+            }
+            Log.info("Space limit: \(gb == 0 ? "off" : "\(gb) GB"), at least \(days) days kept")
+            self.spaceLimitWC?.window?.close()
+            self.spaceLimitWarned = nil
+            self.enforceSpaceLimit()
+        }
+        let wc = SpaceLimitWindowController(model: model)
+        wc.showWindow(nil)
+        wc.window?.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        spaceLimitWC = wc
+    }
+
+    /// After a backup (and at launch): over the limit, the oldest snapshots go through the
+    /// cleanup job, which stops as soon as the backups are back under it.
+    private func enforceSpaceLimit() {
+        guard let config, config.retention.maxGB > 0, !spaceLimitChecking, !uiState.isRunning,
+              CleanupJob.load() == nil, BackupEngine.isVolumeReallyMounted(config.destination.path) else { return }
+        spaceLimitChecking = true
+        DispatchQueue.global(qos: .utility).async { [weak self, config] in
+            let destination = URL(fileURLWithPath: config.destination.path)
+            let usage = SpaceBudget.usage(at: destination, disk: config.diskURL)
+            let plan = SpaceBudget.overLimitPlan(config: config)
+            DispatchQueue.main.async { [weak self, usage, plan] in
+                guard let self else { return }
+                self.spaceLimitChecking = false
+                let limit = UInt64(config.retention.maxGB) * SpaceBudget.gigabyte
+                guard let usage, usage.used > limit else { return }
+                if let plan, CleanupJob.load() == nil {
+                    CleanupJob.add(plan)
+                    Log.info("Space limit exceeded (\(Fmt.formatBytes(usage.used)) of \(Fmt.formatBytes(limit))): removing the oldest snapshots")
+                    self.sendNotification(title: "Limite di spazio superato",
+                                          body: "I backup usano \(Fmt.formatBytes(usage.used)) su \(Fmt.formatBytes(limit)): elimino i più vecchi in sottofondo.")
+                    self.resumeCleanupIfNeeded()
+                } else if plan == nil, self.spaceLimitWarned.map({ Date().timeIntervalSince($0) > 86_400 }) ?? true {
+                    self.spaceLimitWarned = Date()
+                    Log.warn("Space limit exceeded but nothing may be removed (minimum days and the 3 newest complete)")
+                    self.sendNotification(title: "Limite di spazio troppo piccolo",
+                                          body: "I backup usano \(Fmt.formatBytes(usage.used)) e il limite è \(Fmt.formatBytes(limit)), ma quelli più vecchi sono già protetti. Alza il limite o riduci i giorni sempre conservati.")
+                }
+            }
         }
     }
 
@@ -1592,6 +1666,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             let firstLook = lastPendingCompletion.isEmpty
             lastPendingCompletion = completed
             if !firstLook { refreshPendingAutomatic(force: true) }
+            enforceSpaceLimit()
         }
         // Before the recovery copy: the updated app makes its own copy after relaunching.
         updateRetry.observe(busy: isDiskBusy, pending: uiState.updateAvailable,

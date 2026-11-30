@@ -55,6 +55,7 @@ struct TestRunner {
         let tree = TreeSelectionTests()
         let cleanup = SnapshotCleanupTests()
         let cleanupJob = CleanupJobTests()
+        let spaceBudget = SpaceBudgetTests()
         let staleRemoval = StaleRemovalTests()
         let safety = SafetyTests()
         let restore = RestoreTests()
@@ -300,6 +301,10 @@ struct TestRunner {
             ("NewUser.textAndPlist", homeRewrite.test_textAndBinaryPlistAreRewrittenOthersLeftAlone),
             ("NewUser.restoreRewrites", homeRewrite.test_newUserGetsRewrittenConfigOnRestore),
             ("NewUser.guessOldHome", homeRewrite.test_oldHomeGuessedForOlderSnapshots),
+            ("Space.estimate", spaceBudget.test_estimateFromWhatEachSnapshotAdded),
+            ("Space.databasesCount", spaceBudget.test_databaseCopiesCountAsAdded),
+            ("Space.limitCleanup", spaceBudget.test_limitCleanupKeepsRecentDaysAndStopsUnderTheLimit),
+            ("Space.config", spaceBudget.test_configKeepsTheLimit),
             ("CleanupJob.parallelRemoval", cleanupJob.test_parallelRemovalStopsAndResumesWithoutTouchingSharedFiles),
             ("CleanupJob.pauseResume", cleanupJob.test_jobPausesResumesAndKeepsProtectedSnapshots),
             ("CleanupJob.menuControls", cleanupJob.test_menuControlsWinOverTheRunningJob),

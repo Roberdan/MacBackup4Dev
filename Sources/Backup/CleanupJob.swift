@@ -25,6 +25,8 @@ enum CleanupJob {
         var freeAtStart: UInt64
         /// Files of each planned snapshot (a later plan adds only the new ones to `totalFiles`).
         var fileCounts: [String: Int64]? = nil
+        /// Space limit (4.6): stop once the backups use no more than this; nil = delete them all.
+        var stopBelowBytes: UInt64? = nil
 
         var count: Int { pending.count + done.count + (current == nil ? 0 : 1) }
         var fraction: Double {
@@ -120,6 +122,17 @@ enum CleanupJob {
     /// A new plan joins a saved one for the same backups (what was removed stays counted).
     static func merge(_ new: State, into earlier: State?) -> State {
         guard let earlier, earlier.destination == new.destination else { return new }
+        // A cleanup the user chose replaces one the space limit started (and its stop rule).
+        if earlier.stopBelowBytes != nil, new.stopBelowBytes == nil {
+            var chosen = earlier
+            chosen.pending = new.pending.filter { !earlier.done.contains($0) && $0 != earlier.current }
+            chosen.stopBelowBytes = nil
+            chosen.fileCounts = new.fileCounts
+            chosen.totalFiles = earlier.removedFiles + chosen.pending.reduce(0) { $0 + (new.fileCounts?[$1] ?? 0) }
+            chosen.cutoff = new.cutoff
+            chosen.pausedByUser = false
+            return chosen
+        }
         var merged = earlier
         let added = new.pending.filter { !earlier.pending.contains($0) && !earlier.done.contains($0) && $0 != earlier.current }
         merged.pending = earlier.pending + added
@@ -154,6 +167,8 @@ enum CleanupJob {
         merged.pausedByUser = disk.pausedByUser
         merged.totalFiles = max(state.totalFiles, disk.totalFiles)
         merged.fileCounts = disk.fileCounts ?? state.fileCounts
+        merged.stopBelowBytes = disk.stopBelowBytes
+        merged.cutoff = disk.cutoff
         return merged
     }
 
@@ -228,6 +243,13 @@ enum CleanupJob {
 
         while true {
             state = sync(state)
+            // Space limit reached: what is left stays.
+            if let stop = state.stopBelowBytes, !state.pending.isEmpty,
+               let usage = SpaceBudget.usage(at: destination), usage.used <= stop {
+                Log.info("Cleanup: under the space limit, \(state.pending.count) snapshot(s) kept")
+                commit(&state) { $0.pending = [] }
+                break
+            }
             guard let name = state.pending.first else { break }
             if isCancelled() || state.pausedByUser { throw Stop.interrupted }
             guard BackupEngine.isVolumeReallyMounted(destination.path) else { throw Stop.diskAbsent }

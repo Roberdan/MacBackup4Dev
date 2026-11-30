@@ -1,5 +1,15 @@
 # Changelog
 
+## [4.6.0] - 2026-11-30
+
+### Added
+- **Space limit for the backups.** *Libera spazio → Limite di spazio…*: choose the most space
+  the backups may use; after each backup the oldest snapshots are removed in the background until
+  they are back 10% under it. The last 7 days (configurable) and the 3 newest complete snapshots
+  are never removed; when the limit cannot be met you are told. The window estimates how many
+  days of history fit (one full copy plus the measured growth per day, database copies included).
+- `space [--limit GB]` prints used space, one full copy, growth per day and days that fit.
+
 ## [4.5.0] - 2026-11-30
 
 ### Added
