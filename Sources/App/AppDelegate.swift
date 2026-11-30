@@ -186,6 +186,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         uiState.onSetSchedule = { [weak self] option in self?.handleSetSchedule(option) }
         uiState.onRequestScheduleMenu = { [weak self] in self?.handleRequestScheduleMenu() }
         uiState.onRequestCleanupMenu = { [weak self] in self?.handleRequestCleanupMenu() }
+        uiState.onPauseCleanup = { [weak self] in self?.pauseCleanup() }
+        uiState.onResumeCleanup = { [weak self] in self?.resumeCleanupByHand() }
+        uiState.onStopCleanup = { [weak self] in self?.stopCleanupRest() }
         uiState.onRequestLoginItem = { [weak self] in self?.showLoginItemPreferences() }
         uiState.onSetLoginItem = { [weak self] enabled in self?.setLoginItem(enabled) }
         uiState.onRefreshLoginItem = { [weak self] in self?.refreshLoginItemStatus() }
@@ -639,6 +642,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
                     L'ultimo backup viene sempre conservato. I file originali non vengono toccati.
                     L'eliminazione è definitiva. I file condivisi con altri backup liberano spazio solo quando non servono più a nessuno.
+                    Va avanti da sola: puoi metterla in pausa, staccare il disco o spegnere il Mac e riprende dopo.
                     """
                     alert.addButton(withTitle: "Annulla")
                     alert.addButton(withTitle: "Elimina backup")
@@ -648,22 +652,15 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                         self.uiState.cleanupPhase = nil
                         return
                     }
-                    self.uiState.cleanupPhase = .deleting
-                    DispatchQueue.global(qos: .utility).async {
-                        do {
-                            let result = try cleanup.execute()
-                            let freed = BackupEngine.formatBytes(result.freedBytes)
-                            let free = BackupEngine.formatBytes(result.freeAfterBytes)
-                            DispatchQueue.main.async {
-                                self.finishCleanup(message: "Eliminati \(result.deleted.count) vecchi backup. "
-                                    + "Spazio liberato: \(freed). Spazio libero ora: \(free). Ultimo backup conservato.")
-                            }
-                        } catch {
-                            DispatchQueue.main.async {
-                                self.finishCleanup(message: error.localizedDescription, failed: true)
-                            }
-                        }
-                    }
+                    // A long job from here on (4.5): paused, resumed, and shown in the menu.
+                    let names = cleanup.handOver()
+                    let job = CleanupJob.merge(CleanupJob.plan(destination: destination, cutoff: cleanup.cutoff, names: names),
+                                               into: CleanupJob.load())
+                    CleanupJob.save(job)
+                    self.uiState.cleanupPhase = nil
+                    self.uiState.cleanupJob = job
+                    Log.info("Cleanup planned: \(job.pending.count) snapshots older than \(age.label)")
+                    self.resumeCleanupIfNeeded()
                 }
             } catch {
                 DispatchQueue.main.async {
@@ -671,6 +668,148 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             }
         }
+    }
+
+    // MARK: - Cleanup job (4.5)
+
+    final class CleanupFlag: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value = false
+        var cancelled: Bool { lock.withLock { value } }
+        func set(_ v: Bool) { lock.withLock { value = v } }
+    }
+    private let cleanupFlag = CleanupFlag()
+    private var cleanupRunning = false
+    private var cleanupFailures = 0
+    private var cleanupRetryAfter = Date.distantPast
+
+    /// Starts or resumes the saved cleanup when nothing stands in its way; otherwise says why
+    /// it waits. Called at every status poll, so it goes on by itself.
+    private func resumeCleanupIfNeeded() {
+        guard let job = CleanupJob.load() else {
+            uiState.cleanupJob = nil
+            return
+        }
+        uiState.cleanupJob = uiState.cleanupJobRunning ? uiState.cleanupJob ?? job : job
+        guard !cleanupRunning else {
+            // Steps aside for a backup, an ejection, an update or a move of the backups.
+            if uiState.isRunning || uiState.isEjecting || isReplacingApp || DestinationMove.isMoving { cleanupFlag.set(true) }
+            return
+        }
+        refreshCleanupFreed(job)
+        let waiting: String?
+        if job.pausedByUser { waiting = nil }
+        else if config?.destination.path != job.destination { waiting = "riprende quando torna il disco di questi backup" }
+        else if !BackupEngine.isVolumeReallyMounted(job.destination) { waiting = "riprende quando colleghi il disco" }
+        else if uiState.isRunning { waiting = "riprende dopo il backup" }
+        else if uiState.isEjecting || isReplacingApp || DestinationMove.isMoving || uiState.isCleaning { waiting = "riprende tra poco" }
+        else if Date() < cleanupRetryAfter { waiting = "riprovo tra qualche minuto" }
+        else { waiting = nil }
+        uiState.cleanupJobWaiting = waiting
+        guard !job.pausedByUser, waiting == nil else { return }
+        cleanupRunning = true
+        uiState.cleanupJobRunning = true
+        cleanupFlag.set(false)
+        let flag = cleanupFlag
+        DispatchQueue.global(qos: .utility).async { [weak self, job] in
+            var outcome: Result<CleanupJob.State, Error>
+            do {
+                outcome = .success(try CleanupJob.run(job, isCancelled: { flag.cancelled }, progress: { state in
+                    DispatchQueue.main.async { [weak self, state] in
+                        self?.uiState.cleanupJob = state
+                        self?.refreshCleanupFreed(state)
+                    }
+                }))
+            } catch {
+                outcome = .failure(error)
+            }
+            DispatchQueue.main.async { [weak self, outcome] in
+                guard let self else { return }
+                self.cleanupRunning = false
+                self.uiState.cleanupJobRunning = false
+                switch outcome {
+                case .success(let final):
+                    self.cleanupFailures = 0
+                    CleanupJob.clear()
+                    self.uiState.cleanupJob = nil
+                    let freed = Fmt.formatBytes(self.cleanupFreedBytes(final))
+                    Log.info("Cleanup finished: \(final.done.count) snapshots removed, \(freed) freed")
+                    self.sendNotification(title: "Pulizia finita",
+                                          body: "Eliminati \(final.done.count) vecchi backup, liberati \(freed). Ultimi backup conservati.")
+                    self.pollStatus(forceProtection: true)
+                case .failure(let error as CleanupJob.Stop):
+                    self.uiState.cleanupJob = CleanupJob.load()
+                    Log.info("Cleanup paused: \(error)")
+                case .failure(let error):
+                    // A real failure: keep the plan and try again later, without a notification storm.
+                    self.cleanupFailures += 1
+                    self.cleanupRetryAfter = Date().addingTimeInterval(600)
+                    self.uiState.cleanupJob = CleanupJob.load()
+                    Log.error("Cleanup failed: \(error.localizedDescription)")
+                    if self.cleanupFailures == 1 {
+                        self.sendNotification(title: "Pulizia interrotta", body: error.localizedDescription + " Riprovo tra 10 minuti.")
+                    }
+                }
+            }
+        }
+    }
+
+    private func cleanupFreedBytes(_ job: CleanupJob.State) -> UInt64 {
+        let now = BackupEngine.diskFreeSpace(at: job.destination)
+        return now > job.freeAtStart ? now - job.freeAtStart : 0
+    }
+
+    private func refreshCleanupFreed(_ job: CleanupJob.State) {
+        guard BackupEngine.isVolumeReallyMounted(job.destination) else { return }
+        uiState.cleanupFreedBytes = cleanupFreedBytes(job)
+    }
+
+    private func pauseCleanup() {
+        guard var job = CleanupJob.load() else { return }
+        job.pausedByUser = true
+        CleanupJob.save(job)
+        cleanupFlag.set(true)
+        uiState.cleanupJob = job
+        Log.info("Cleanup paused by the user")
+    }
+
+    private func resumeCleanupByHand() {
+        guard var job = CleanupJob.load() else { return }
+        job.pausedByUser = false
+        CleanupJob.save(job)
+        cleanupRetryAfter = .distantPast
+        uiState.cleanupJob = job
+        Log.info("Cleanup resumed by the user")
+        resumeCleanupIfNeeded()
+    }
+
+    /// The snapshot being removed is no longer a backup: it is finished; the others stay.
+    private func stopCleanupRest() {
+        guard var job = CleanupJob.load() else { return }
+        job.pending = []
+        Log.info("Cleanup: the remaining snapshots are kept")
+        if job.current == nil && !cleanupRunning {
+            CleanupJob.clear()
+            uiState.cleanupJob = nil
+            return
+        }
+        job.pausedByUser = false
+        CleanupJob.save(job)
+        uiState.cleanupJob = job
+        resumeCleanupIfNeeded()
+    }
+
+    /// Runs `action` once the cleanup has stopped touching the disk (at most a few seconds).
+    private func afterCleanupStops(_ action: @escaping () -> Void) {
+        guard cleanupRunning else { action(); return }
+        cleanupFlag.set(true)
+        var waited = 0.0
+        func check() {
+            if !cleanupRunning || waited > 30 { action(); return }
+            waited += 0.5
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { check() }
+        }
+        check()
     }
 
     private func finishCleanup(message: String, failed: Bool = false) {
@@ -764,6 +903,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func startBackup(selectedPaths: [String]? = nil, includeRightsManagedFiles: Bool? = nil) {
         guard !uiState.isCleaning, !uiState.isEjecting, !isReplacingApp else { return }
+        if cleanupRunning {
+            afterCleanupStops { [weak self] in self?.startBackup(selectedPaths: selectedPaths, includeRightsManagedFiles: includeRightsManagedFiles) }
+            return
+        }
         uiState.dismissEjection()
         let pending: Config
         do {
@@ -844,7 +987,13 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         pollStatus()
     }
 
+    /// A running cleanup stops first (it resumes when the disk comes back).
     private func handleEject() {
+        guard !uiState.isEjecting else { return }
+        afterCleanupStops { [weak self] in self?.ejectNow() }
+    }
+
+    private func ejectNow() {
         guard !uiState.isEjecting else { return }
         guard let config = config else { return }
         let volumePath = config.diskURL
@@ -1464,6 +1613,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         updateVisibleProgressPolling()
         releaseIdleNAS()
         catchUpNASBackup()
+        resumeCleanupIfNeeded()
     }
 
     /// A scheduled backup skipped away from home is done when the NAS answers again: at most

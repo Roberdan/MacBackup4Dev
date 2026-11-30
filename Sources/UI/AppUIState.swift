@@ -89,6 +89,15 @@ final class AppUIState: ObservableObject {
     }
     /// nil = no cleanup; otherwise the current phase, shown in place of the status line.
     @Published var cleanupPhase: CleanupPhase?
+    /// "Libera spazio" running in the background, paused or waiting (4.5).
+    @Published var cleanupJob: CleanupJob.State?
+    @Published var cleanupJobRunning = false
+    /// Why a cleanup that is not running waits (shown under its progress), or nil.
+    @Published var cleanupJobWaiting: String?
+    @Published var cleanupFreedBytes: UInt64 = 0
+    var onPauseCleanup: (() -> Void)?
+    var onResumeCleanup: (() -> Void)?
+    var onStopCleanup: (() -> Void)?
     var isCleaning: Bool { cleanupPhase != nil }
     @Published var ejection: EjectionFeedback?
     var isEjecting: Bool { ejection?.phase.isBusy == true }
