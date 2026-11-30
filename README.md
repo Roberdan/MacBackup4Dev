@@ -479,6 +479,15 @@ cutoff date and number of snapshots. Nothing is deleted until you confirm **Elim
 **Annulla** keeps everything. This is a one-time cleanup, not a change to your scheduled
 retention policy. The most recent snapshot and the three newest complete ones are always kept.
 
+**Space limit (4.6).** *Libera spazio → Limite di spazio…* sets the most space the backups may
+use, like a surveillance recorder: after each backup, if they use more, the oldest snapshots are
+removed (in the background, as above) until they are 10% under the limit. The last N days
+(default 7) and the 3 newest complete snapshots are never removed; if the limit cannot be met
+without them you get a notification instead. The window shows the space used, one full copy, the
+growth per day (files copied plus database copies, from the snapshots' manifests) and how many
+days of history fit the chosen limit. `mb4d space [--limit GB]` prints the same figures.
+On a NAS the limit is what keeps the backups inside the space you give them.
+
 Deleting a snapshot of millions of hard-linked files takes long (about 17 minutes each on a USB
 disk), so since 4.5 the cleanup is a job that runs in the background:
 - the menu shows how many snapshots are done, the estimated time left and the space freed so far;

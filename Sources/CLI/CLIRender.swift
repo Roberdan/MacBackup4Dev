@@ -154,6 +154,27 @@ extension CLIHandler {
             ("fatto", .done("Da ora i backup vanno su MacBackup su UNAS-Pro, con tutto lo storico. Il disco di prima resta com'era."), nas),
             ("errore", .failed("NAS non raggiungibile (UNAS-Pro): riprovo quando torni sulla rete di casa"), nas),
         ]
+        do {
+            let gb = SpaceBudget.gigabyte
+            let model = SpaceLimitModel(config: Self.menuDemoConfig)
+            model.preview(usage: .init(used: 880 * gb, capacity: 1_863 * gb),
+                          estimate: .init(baseline: 423 * gb, dailyGrowth: 14 * gb, historyDays: 22), limitGB: 1_490)
+            let host = NSHostingView(rootView: SpaceLimitView(model: model).background(Color(nsColor: .windowBackgroundColor)))
+            host.frame = NSRect(x: 0, y: 0, width: 560, height: 470)
+            if let look = ProcessInfo.processInfo.environment["MB4D_APPEARANCE"] {
+                host.appearance = NSAppearance(named: look == "dark" ? .darkAqua : .aqua)
+            }
+            let window = NSWindow(contentRect: host.frame, styleMask: [.titled], backing: .buffered, defer: false)
+            window.contentView = host
+            host.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.6))
+            if let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) {
+                host.cacheDisplay(in: host.bounds, to: rep)
+                let out = (dir as NSString).appendingPathComponent("limite-spazio.png")
+                try rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: out))
+                print(out)
+            }
+        }
         for (name, step, place) in steps {
             let model = DestinationModel(currentConfig: { Self.menuDemoConfig })
             model.browser.stop()

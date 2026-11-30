@@ -40,7 +40,7 @@ Version is set in one place: `VERSION` default in `build.sh`. `build-pkg.sh` rea
 Sources/
   App/          AppDelegate, AppIdentity, main, StatusManager, AutoUpdater, UpdateSignature, UpdateRetryGate, IconManager, LoginItemManager
   Backup/       BackupEngine(+Helpers), EncryptedStore, HomeRewrite, HardLinker, FileScanner, RestoreEngine,
-                RetentionManager, SnapshotCleanup, SnapshotRemoval, CleanupJob, DestinationLock, ExcludeFilter, EnvironmentSnapshot, StatusModels, BackupTypes,
+                RetentionManager, SnapshotCleanup, SnapshotRemoval, CleanupJob, SpaceBudget, DestinationLock, ExcludeFilter, EnvironmentSnapshot, StatusModels, BackupTypes,
                 SnapshotManifest (+SnapshotCatalog), GitSafety, DatabaseDumps, CoverageAuditor,
                 AppInventory, AppBundleCopy, AppCapture, AppInstallers, AppRestore, WorktreePolicy, SnapshotBrowsing,
                 SelectiveRestore (+Topics, FileVersions), NewMacRestore, NewMacStages, ToolInventory, ProtectionSummary, Shell,
@@ -170,6 +170,14 @@ let flags = copyfile_flags_t(UInt32(0x0F))
   careful unlock pass). It stops between files when paused, when a backup runs, before an eject
   or when the disk goes; it finishes `.deleting-*` leftovers first when resumed. While a plan
   exists `cleanStaleInProgress` leaves `.deleting-*` to it.
+- **Space limit (4.6):** `[retention] max_gb` (GB of 1024³, as the app displays) and `min_days`.
+  After a backup the app plans a `CleanupJob` with `SpaceBudget.candidates` (oldest first, older
+  than `min_days`, never `protectedNames`) and `stopBelowBytes` = 90% of the limit; the job checks
+  the used space before each snapshot. Used space = the store volume's `ATTR_VOL_SPACEUSED`
+  (in an encrypted image "size minus free" counts the backing disk), capacity = `diskURL`.
+  A user's cleanup replaces a limit job. Growth = `bytesCopied` + saved database bytes.
+  Encrypted stores only (a plain disk's used space includes other files); three deletions in a
+  row that free nothing stop the limit job.
 - **Retention never deletes the 3 newest complete snapshots** and does nothing when the newest
   snapshot has a `shrinkWarning` (new or emptied Mac).
 - **Restore writes beside the target and renames into place; undo.json lists replaced AND

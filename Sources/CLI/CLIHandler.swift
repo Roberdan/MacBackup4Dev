@@ -33,6 +33,7 @@ enum CLIHandler {
             case "stop": try runStop(configPath: configPath)
             case "status": try runStatus(configPath: configPath)
             case "prune": try runPrune(subArgs: subArgs, configPath: configPath)
+            case "space": try runSpace(subArgs: subArgs, configPath: configPath)
             case "list": try runList(configPath: configPath)
             case "restore": try runRestore(subArgs: subArgs, configPath: configPath)
             case "config": try runConfig(subArgs: subArgs, configPath: configPath)
@@ -107,6 +108,7 @@ enum CLIHandler {
           stop            Stop running backup
           status          Show backup status
           list            List backup snapshots
+          space [--limit GB]  Space used, growth per day, days of history that fit a limit
           prune           Clean up old backups (preview unless --yes)
                           --older-than 7d|14d|1m|6m|1y [--dry-run | --yes [--in-app]]
                           --snapshot NAME (repeatable; requires --older-than)
@@ -441,6 +443,28 @@ enum CLIHandler {
             return source
         }
         return (flag, sources)
+    }
+
+    private static func runSpace(subArgs: [String], configPath: String?) throws {
+        let cfg = try loadConfig(configPath: configPath)
+        let destination = URL(fileURLWithPath: cfg.destination.path)
+        guard let usage = SpaceBudget.usage(at: destination, disk: cfg.diskURL), let estimate = SpaceBudget.estimate(destination: destination) else {
+            throw err("Backup destination not available: \(destination.path)")
+        }
+        let gb = SpaceBudget.gigabyte
+        print("Used:            \(BackupEngine.formatBytes(usage.used)) of \(BackupEngine.formatBytes(usage.capacity))")
+        print("One full copy:   ~\(BackupEngine.formatBytes(estimate.baseline))")
+        print("Growth per day:  ~\(BackupEngine.formatBytes(estimate.dailyGrowth))")
+        print("History kept:    \(estimate.historyDays) days")
+        let configured = UInt64(cfg.retention.maxGB) * gb
+        print("Limit:           \(configured > 0 ? "\(cfg.retention.maxGB) GB, at least \(cfg.retention.minDays) days kept" : "none")")
+        var limits: [UInt64] = configured > 0 ? [configured] : []
+        if let i = subArgs.firstIndex(of: "--limit"), i + 1 < subArgs.count, let v = UInt64(subArgs[i + 1]) { limits = [v * gb] }
+        if limits.isEmpty { limits = [50, 70, 80].map { usage.capacity / 100 * $0 } }
+        for limit in limits {
+            let days = estimate.days(fitting: limit).map { "~\($0) days" } ?? "unknown"
+            print("  \(BackupEngine.formatBytes(limit)): \(days) of history")
+        }
     }
 
     private static func runList(configPath: String?) throws {
