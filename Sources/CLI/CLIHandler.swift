@@ -384,9 +384,7 @@ enum CLIHandler {
                 // The same resumable job as the menu's "Libera spazio": stopped here (Ctrl-C,
                 // the disk unplugged), the app goes on with it.
                 let names = cleanup.handOver()
-                let job = CleanupJob.merge(CleanupJob.plan(destination: destination, cutoff: cleanup.cutoff, names: names),
-                                           into: CleanupJob.load())
-                CleanupJob.save(job)
+                let job = CleanupJob.add(CleanupJob.plan(destination: destination, cutoff: cleanup.cutoff, names: names))
                 if options.inApp {
                     print("Handed to the app: \(job.pending.count) snapshot(s) to remove. Progress, pause and resume are in the menu.")
                     return

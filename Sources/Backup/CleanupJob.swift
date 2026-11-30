@@ -43,12 +43,55 @@ enum CleanupJob {
         case interrupted
         /// The backup disk is not there: the job goes on when it comes back.
         case diskAbsent
-        /// A backup holds the destination.
+        /// Another cleanup (the app's) is already running.
         case busy
+        /// A backup holds the destination.
+        case backupRunning
     }
 
     static var statePath: String { EncryptedStore.stateDirectory + "/cleanup-job.json" }
     static var lockPath: String { EncryptedStore.stateDirectory + "/cleanup-job.lock" }
+    static var planLockPath: String { EncryptedStore.stateDirectory + "/cleanup-job.plan.lock" }
+
+    /// Every read-modify-write of the plan (menu, CLI, the running job) happens under this lock:
+    /// a "Annulla il resto" can never be overwritten by the job's own save (review 4.5).
+    static func withPlanLock<T>(_ body: () throws -> T) rethrows -> T {
+        try? FileManager.default.createDirectory(atPath: EncryptedStore.stateDirectory, withIntermediateDirectories: true)
+        let fd = open(planLockPath, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
+        if fd >= 0 { flock(fd, LOCK_EX) }
+        defer { if fd >= 0 { flock(fd, LOCK_UN); close(fd) } }
+        return try body()
+    }
+
+    /// Changes the saved plan; nil when there is none.
+    @discardableResult
+    static func update(_ change: (inout State) -> Void) -> State? {
+        withPlanLock {
+            guard var state = load() else { return nil }
+            change(&state)
+            save(state)
+            return state
+        }
+    }
+
+    /// Saves a new plan, joined with the saved one for the same backups.
+    @discardableResult
+    static func add(_ new: State) -> State {
+        withPlanLock {
+            let merged = merge(new, into: load())
+            save(merged)
+            return merged
+        }
+    }
+
+    /// The job's save: what the user changed meanwhile wins, then `change`, then saved.
+    private static func commit(_ state: inout State, _ change: (inout State) -> Void = { _ in }) {
+        withPlanLock {
+            state = sync(state)
+            change(&state)
+            save(state)
+        }
+    }
 
     static func load() -> State? {
         guard let data = FileManager.default.contents(atPath: statePath) else { return nil }
@@ -117,9 +160,11 @@ enum CleanupJob {
     /// Clears the plan only when nothing was added since the job's last look; true when cleared.
     @discardableResult
     static func finish() -> Bool {
-        if let disk = load(), !disk.pending.isEmpty || disk.current != nil { return false }
-        clear()
-        return true
+        withPlanLock {
+            if let disk = load(), !disk.pending.isEmpty || disk.current != nil { return false }
+            clear()
+            return true
+        }
     }
 
     /// Runs until done or stopped; saves the state after every step. Throws `Stop` when it must
@@ -149,10 +194,9 @@ enum CleanupJob {
             final class Box: @unchecked Sendable { var removed: Int64 = 0 }
             let box = Box()
             defer {
-                state.removedFiles = base + lock.withLock { box.removed }
-                state.activeSeconds += Date().timeIntervalSince(began)
-                state = sync(state)
-                save(state)
+                let removed = base + lock.withLock { box.removed }
+                let spent = Date().timeIntervalSince(began)
+                commit(&state) { $0.removedFiles = removed; $0.activeSeconds += spent }
             }
             return try SnapshotRemoval.remove(url, isCancelled: isCancelled, onRemoved: { removed in
                 lock.withLock { box.removed = removed }
@@ -178,9 +222,7 @@ enum CleanupJob {
             guard try removing(destination.appendingPathComponent(name)) else { throw Stop.interrupted }
         }
         if let current = state.current {
-            state.done.append(current)
-            state.current = nil
-            save(state)
+            commit(&state) { $0.done.append(current); $0.current = nil }
             Log.info("Pruned: \(current)")
         }
 
@@ -191,7 +233,7 @@ enum CleanupJob {
             guard BackupEngine.isVolumeReallyMounted(destination.path) else { throw Stop.diskAbsent }
             // Rename under the destination lock, with the same checks as the preview: never the
             // newest snapshot, never a protected one (the 3 newest complete, referenced apps).
-            let staged: URL
+            var staged: URL?
             do {
                 let lock = try DestinationLock(at: destination)
                 defer { withExtendedLifetime(lock) {} }
@@ -200,26 +242,33 @@ enum CleanupJob {
                 guard let backup = backups.dropFirst().first(where: { $0.name == name }),
                       backup.timestamp < state.cutoff, !protected.contains(name) else {
                     // Gone already, or no longer eligible: skip it, do not delete it.
-                    state.pending.removeAll { $0 == name }
-                    save(state)
+                    commit(&state) { $0.pending.removeAll { $0 == name } }
                     continue
                 }
-                staged = destination.appendingPathComponent(".deleting-\(name)-\(UUID().uuidString)")
-                try FileManager.default.moveItem(at: backup.url, to: staged)
+                // Decided and renamed in one step with the plan: what the menu said in the
+                // meantime (pause, keep the rest) is read right before the point of no return.
+                try withPlanLock {
+                    state = sync(state)
+                    guard state.pending.contains(name), !state.pausedByUser, !isCancelled() else { return }
+                    let target = destination.appendingPathComponent(".deleting-\(name)-\(UUID().uuidString)")
+                    try FileManager.default.moveItem(at: backup.url, to: target)
+                    state.pending.removeAll { $0 == name }
+                    state.current = name
+                    save(state)
+                    staged = target
+                }
             } catch BackupError.lockExists {
-                throw Stop.busy
+                throw Stop.backupRunning
             }
-            state.pending.removeAll { $0 == name }
-            state.current = name
-            save(state)
+            guard let staged else {
+                if isCancelled() || state.pausedByUser { throw Stop.interrupted }
+                continue
+            }
             Log.info("Cleanup: removing \(name)")
             let finished = try removing(staged)
             EncryptedStore.markSpaceFreed(destination: destination)
             guard finished else { throw Stop.interrupted }
-            state.done.append(name)
-            state.current = nil
-            state = sync(state)
-            save(state)
+            commit(&state) { $0.done.append(name); $0.current = nil }
             Log.info("Pruned: \(name)")
             progress(state)
         }

@@ -654,9 +654,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                     }
                     // A long job from here on (4.5): paused, resumed, and shown in the menu.
                     let names = cleanup.handOver()
-                    let job = CleanupJob.merge(CleanupJob.plan(destination: destination, cutoff: cleanup.cutoff, names: names),
-                                               into: CleanupJob.load())
-                    CleanupJob.save(job)
+                    let job = CleanupJob.add(CleanupJob.plan(destination: destination, cutoff: cleanup.cutoff, names: names))
                     self.uiState.cleanupPhase = nil
                     self.uiState.cleanupJob = job
                     Log.info("Cleanup planned: \(job.pending.count) snapshots older than \(age.label)")
@@ -766,18 +764,14 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func pauseCleanup() {
-        guard var job = CleanupJob.load() else { return }
-        job.pausedByUser = true
-        CleanupJob.save(job)
+        guard let job = CleanupJob.update({ $0.pausedByUser = true }) else { return }
         cleanupFlag.set(true)
         uiState.cleanupJob = job
         Log.info("Cleanup paused by the user")
     }
 
     private func resumeCleanupByHand() {
-        guard var job = CleanupJob.load() else { return }
-        job.pausedByUser = false
-        CleanupJob.save(job)
+        guard let job = CleanupJob.update({ $0.pausedByUser = false }) else { return }
         cleanupRetryAfter = .distantPast
         uiState.cleanupJob = job
         Log.info("Cleanup resumed by the user")
@@ -786,16 +780,12 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// The snapshot being removed is no longer a backup: it is finished; the others stay.
     private func stopCleanupRest() {
-        guard var job = CleanupJob.load() else { return }
-        job.pending = []
+        guard let job = CleanupJob.update({ $0.pending = []; $0.pausedByUser = false }) else { return }
         Log.info("Cleanup: the remaining snapshots are kept")
-        if job.current == nil && !cleanupRunning {
-            CleanupJob.clear()
+        if job.current == nil && !cleanupRunning, CleanupJob.finish() {
             uiState.cleanupJob = nil
             return
         }
-        job.pausedByUser = false
-        CleanupJob.save(job)
         uiState.cleanupJob = job
         resumeCleanupIfNeeded()
     }
