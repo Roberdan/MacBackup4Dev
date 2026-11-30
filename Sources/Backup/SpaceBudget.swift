@@ -93,6 +93,8 @@ enum SpaceBudget {
         return manifest.bytesCopied + manifest.databases.filter { $0.file != nil }.reduce(0) { $0 + $1.bytes }
     }
 
+    static func appliesTo(_ config: Config) -> Bool { config.encryption.setup != nil }
+
     /// Snapshots that may go to respect the limit, oldest first: never the newest, never the
     /// protected ones (the 3 newest complete, referenced apps), never the last `minDays` days.
     static func candidates(at destination: URL, minDays: UInt32, now: Date = Date()) -> [String] {
@@ -107,7 +109,9 @@ enum SpaceBudget {
     static func overLimitPlan(config: Config, now: Date = Date()) -> CleanupJob.State? {
         let limit = UInt64(config.retention.maxGB) * gigabyte
         let destination = URL(fileURLWithPath: config.destination.path)
-        guard limit > 0, let usage = usage(at: destination, disk: config.diskURL), usage.used > limit else { return nil }
+        // Only an encrypted store's volume holds the backups alone: on a plain disk the used
+        // space includes everything else on it, and deleting history would not bring it down.
+        guard limit > 0, appliesTo(config), let usage = usage(at: destination, disk: config.diskURL), usage.used > limit else { return nil }
         let names = candidates(at: destination, minDays: config.retention.minDays, now: now)
         guard !names.isEmpty else { return nil }
         var plan = CleanupJob.plan(destination: destination,

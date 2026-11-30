@@ -176,6 +176,8 @@ let flags = copyfile_flags_t(UInt32(0x0F))
   the used space before each snapshot. Used space = the store volume's `ATTR_VOL_SPACEUSED`
   (in an encrypted image "size minus free" counts the backing disk), capacity = `diskURL`.
   A user's cleanup replaces a limit job. Growth = `bytesCopied` + saved database bytes.
+  Encrypted stores only (a plain disk's used space includes other files); three deletions in a
+  row that free nothing stop the limit job.
 - **Retention never deletes the 3 newest complete snapshots** and does nothing when the newest
   snapshot has a `shrinkWarning` (new or emptied Mac).
 - **Restore writes beside the target and renames into place; undo.json lists replaced AND

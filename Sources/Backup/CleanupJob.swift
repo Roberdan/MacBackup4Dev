@@ -51,6 +51,9 @@ enum CleanupJob {
         case backupRunning
     }
 
+    /// Space the backups use now; tests replace it (tiny fixtures free nothing measurable).
+    static var usedSpace: (URL) -> UInt64? = { SpaceBudget.usage(at: $0)?.used }
+
     static var statePath: String { EncryptedStore.stateDirectory + "/cleanup-job.json" }
     static var lockPath: String { EncryptedStore.stateDirectory + "/cleanup-job.lock" }
     static var planLockPath: String { EncryptedStore.stateDirectory + "/cleanup-job.plan.lock" }
@@ -241,11 +244,24 @@ enum CleanupJob {
             Log.info("Pruned: \(current)")
         }
 
+        // Space limit: deletions that free nothing (all shared, or space held elsewhere) must
+        // not go on emptying the history. Three in a row without any gain stop the job.
+        var lastUsed: UInt64?
+        var fruitless = 0
         while true {
             state = sync(state)
+            if state.stopBelowBytes != nil, !state.pending.isEmpty, let used = usedSpace(destination) {
+                if let before = lastUsed { fruitless = used < before ? 0 : fruitless + 1 }
+                lastUsed = used
+                if fruitless >= 3 {
+                    Log.warn("Cleanup: the space limit is not getting closer, \(state.pending.count) snapshot(s) kept")
+                    commit(&state) { $0.pending = [] }
+                    break
+                }
+            }
             // Space limit reached: what is left stays.
             if let stop = state.stopBelowBytes, !state.pending.isEmpty,
-               let usage = SpaceBudget.usage(at: destination), usage.used <= stop {
+               let used = usedSpace(destination), used <= stop {
                 Log.info("Cleanup: under the space limit, \(state.pending.count) snapshot(s) kept")
                 commit(&state) { $0.pending = [] }
                 break

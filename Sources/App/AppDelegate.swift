@@ -654,7 +654,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     /// After a backup (and at launch): over the limit, the oldest snapshots go through the
     /// cleanup job, which stops as soon as the backups are back under it.
     private func enforceSpaceLimit() {
-        guard let config, config.retention.maxGB > 0, !spaceLimitChecking, !uiState.isRunning,
+        guard let config, config.retention.maxGB > 0, SpaceBudget.appliesTo(config), !spaceLimitChecking, !uiState.isRunning,
               CleanupJob.load() == nil, BackupEngine.isVolumeReallyMounted(config.destination.path) else { return }
         spaceLimitChecking = true
         DispatchQueue.global(qos: .utility).async { [weak self, config] in

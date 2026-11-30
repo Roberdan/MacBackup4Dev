@@ -305,6 +305,7 @@ struct TestRunner {
             ("Space.databasesCount", spaceBudget.test_databaseCopiesCountAsAdded),
             ("Space.limitCleanup", spaceBudget.test_limitCleanupKeepsRecentDaysAndStopsUnderTheLimit),
             ("Space.config", spaceBudget.test_configKeepsTheLimit),
+            ("Space.onlyEncrypted", spaceBudget.test_limitOnlyForEncryptedBackups),
             ("CleanupJob.parallelRemoval", cleanupJob.test_parallelRemovalStopsAndResumesWithoutTouchingSharedFiles),
             ("CleanupJob.pauseResume", cleanupJob.test_jobPausesResumesAndKeepsProtectedSnapshots),
             ("CleanupJob.menuControls", cleanupJob.test_menuControlsWinOverTheRunningJob),

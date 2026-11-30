@@ -12,9 +12,12 @@ final class SpaceLimitModel: ObservableObject {
     @Published var minDays: Int
 
     var onSave: ((UInt32, UInt32) -> Void)?
+    /// The limit needs an encrypted backup: its volume holds the backups alone.
+    let available: Bool
     private var previewing = false
 
     init(config: Config) {
+        available = SpaceBudget.appliesTo(config)
         enabled = config.retention.maxGB > 0
         limitGB = Double(config.retention.maxGB)
         minDays = Int(config.retention.minDays)
@@ -89,7 +92,11 @@ struct SpaceLimitView: View {
                 }
             }
             Divider()
-            if model.loading {
+            if !model.available {
+                Label("Il limite funziona con i backup cifrati: lì lo spazio è solo dei backup. Cifra i backup dal menu, poi torna qui.",
+                      systemImage: "lock.open").foregroundColor(.orange).fixedSize(horizontal: false, vertical: true)
+                Spacer()
+            } else if model.loading {
                 HStack { ProgressView().controlSize(.small); Text("Misuro lo spazio dei backup…") }
                 Spacer()
             } else if let usage = model.usage, let estimate = model.estimate {

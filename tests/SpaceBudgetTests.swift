@@ -57,12 +57,34 @@ final class SpaceBudgetTests {
         try expect(kept.done.isEmpty, "nothing deleted under the limit")
         try expectEqual(SnapshotCatalog.list(at: dest).count, 8, "all snapshots still there")
 
-        // Over it (target 0): every candidate goes, the recent days stay.
-        plan.stopBelowBytes = 0
+        let realUsed = CleanupJob.usedSpace
+        defer { CleanupJob.usedSpace = realUsed }
+        final class Disk: @unchecked Sendable { var used: UInt64 = 0 }
+        let disk = Disk()
+
+        // Each deletion frees 10: from 100 to under the target 75 after three, the rest stays.
+        disk.used = 100
+        CleanupJob.usedSpace = { _ in disk.used }
+        plan.stopBelowBytes = 75
         CleanupJob.save(plan)
-        let cut = try CleanupJob.run(plan, isCancelled: { false })
-        try expectEqual(cut.done, Array(names.prefix(4)), "oldest first")
-        try expectEqual(SnapshotCatalog.list(at: dest).map(\.name), names.suffix(4).reversed(), "the last 7 days are kept")
+        let cut = try CleanupJob.run(plan, isCancelled: { false }) { state in disk.used = 100 - 10 * UInt64(state.done.count) }
+        try expectEqual(cut.done, Array(names.prefix(3)), "oldest first, stopped under the limit")
+        try expect(SnapshotCatalog.list(at: dest).map(\.name).contains(names[3]), "the next old one is kept")
+        CleanupJob.clear()
+
+        // Deletions that free nothing: three in a row stop the job instead of emptying the history.
+        let older = [70, 60, 50].map { f.string(from: now.addingTimeInterval(-Double($0) * 86_400)) }
+        for name in older { try safety.makeSnapshot(dest, name, complete: true) }
+        var stuck = CleanupJob.plan(destination: dest, cutoff: now.addingTimeInterval(-1 * 86_400),
+                                    names: SpaceBudget.candidates(at: dest, minDays: 1, now: now), now: now)
+        disk.used = 1_000
+        stuck.stopBelowBytes = 10
+        CleanupJob.save(stuck)
+        let stopped = try CleanupJob.run(stuck, isCancelled: { false })
+        try expectEqual(stopped.done, older, "three fruitless deletions, then it stops")
+        try expectEqual(SpaceBudget.candidates(at: dest, minDays: 1, now: now).count, 2, "the other old ones are kept")
+        try expect(Set(names.suffix(3)).isSubset(of: Set(SnapshotCatalog.list(at: dest).map(\.name))), "the newest complete ones are kept")
+        CleanupJob.clear()
 
         // A cleanup the user chooses replaces one the limit started.
         var limitJob = plan; limitJob.pending = ["a", "b"]; limitJob.done = []; limitJob.stopBelowBytes = 5
@@ -70,6 +92,17 @@ final class SpaceBudgetTests {
         let merged = CleanupJob.merge(chosen, into: limitJob)
         try expectEqual(merged.pending, ["c"], "the user's choice")
         try expectNil(merged.stopBelowBytes, "and no stop rule")
+    }
+
+    /// On a plain (unencrypted) disk the used space includes other files: no limit plan.
+    func test_limitOnlyForEncryptedBackups() throws {
+        let box = try safety.makeSandbox(); defer { safety.cleanup(box) }
+        var cfg = safety.config(box, sources: ["data"])
+        cfg.retention.maxGB = 1
+        try expect(!SpaceBudget.appliesTo(cfg), "plain disk: not available")
+        try expectNil(SpaceBudget.overLimitPlan(config: cfg), "and never planned")
+        cfg.encryption = EncryptionConfig(container: "/Volumes/D/MacBackup4Dev.sparsebundle", volume: "MacBackup4Dev-x")
+        try expect(SpaceBudget.appliesTo(cfg), "encrypted store: available")
     }
 
     func test_configKeepsTheLimit() throws {
