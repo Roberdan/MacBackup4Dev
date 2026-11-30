@@ -54,6 +54,7 @@ struct TestRunner {
         let hidden = HiddenDiscoveryTests()
         let tree = TreeSelectionTests()
         let cleanup = SnapshotCleanupTests()
+        let cleanupJob = CleanupJobTests()
         let staleRemoval = StaleRemovalTests()
         let safety = SafetyTests()
         let restore = RestoreTests()
@@ -299,6 +300,10 @@ struct TestRunner {
             ("NewUser.textAndPlist", homeRewrite.test_textAndBinaryPlistAreRewrittenOthersLeftAlone),
             ("NewUser.restoreRewrites", homeRewrite.test_newUserGetsRewrittenConfigOnRestore),
             ("NewUser.guessOldHome", homeRewrite.test_oldHomeGuessedForOlderSnapshots),
+            ("CleanupJob.parallelRemoval", cleanupJob.test_parallelRemovalStopsAndResumesWithoutTouchingSharedFiles),
+            ("CleanupJob.pauseResume", cleanupJob.test_jobPausesResumesAndKeepsProtectedSnapshots),
+            ("CleanupJob.menuControls", cleanupJob.test_menuControlsWinOverTheRunningJob),
+            ("CleanupJob.merge", cleanupJob.test_newPlanJoinsTheSavedOne),
             ("Cleanup.ageBoundaries", cleanup.test_ageBoundariesAndPreview),
             ("Cleanup.onlySnapshots", cleanup.test_latestAndNonSnapshotsSurvive),
             ("Cleanup.hardLinks", cleanup.test_hardLinksAndOriginalSurvive),

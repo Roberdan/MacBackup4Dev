@@ -357,7 +357,7 @@ mb4d list
 | `new-mac --stage servizi --agents <label> --yes` | Turn on one service, watched; moved aside if it fails |
 | `new-mac --undo <id>` / `--undo servizio:<label>` | Undo a phase / turn a service off |
 | `prune [--dry-run \| --yes]` | Preview retention-policy cleanup; `--yes` deletes |
-| `prune --older-than 7d\|1m\|6m\|1y [--dry-run \| --yes]` | Preview/delete snapshots older than 7 days, 1 month, 6 months or 1 year |
+| `prune --older-than 7d\|14d\|1m\|6m\|1y [--dry-run \| --yes [--in-app]]` | Preview/delete snapshots older than 7 or 14 days, 1 month, 6 months or 1 year |
 | `restore <snapshot> [path] --to <dest>` | Legacy whole-path restore |
 | `config show\|add\|remove\|edit` | Manage backed-up paths |
 | `schedule on\|off\|interval <min>\|daily <hour>` | Manage LaunchAgent schedule |
@@ -460,7 +460,7 @@ mb4d list
 | `status` | Live status, last result, folder list |
 | `list` | List snapshots on disk |
 | `prune [--dry-run \| --yes]` | Preview retention-policy cleanup; `--yes` deletes |
-| `prune --older-than 7d\|1m\|6m\|1y [--dry-run \| --yes]` | Preview/delete snapshots older than 7 days, 1 month, 6 months or 1 year |
+| `prune --older-than 7d\|14d\|1m\|6m\|1y [--dry-run \| --yes [--in-app]]` | Preview/delete snapshots older than 7 or 14 days, 1 month, 6 months or 1 year |
 | `restore <snapshot> [path] --to <dest>` | Restore files from a snapshot |
 | `config show\|add\|remove\|edit` | Manage backed-up paths |
 | `schedule on\|off\|interval <min>\|daily <hour>` | Manage LaunchAgent schedule |
@@ -473,12 +473,20 @@ mb4d list
 
 ### Freeing backup disk space
 
-In the menu-bar app, choose **Libera spazio…**, then **1 mese**, **6 mesi**
-or **1 anno**. The preview shows the destination, current free space, cutoff date and number
-of snapshots. After deletion it reports the space actually freed, measured on the disk.
-Nothing is deleted until you confirm **Elimina backup**; **Annulla** keeps everything.
-This is a one-time cleanup, not a change to your scheduled retention policy.
-The most recent snapshot is always kept, even if it is older than the selected period.
+In the menu-bar app, choose **Libera spazio…**, then **1 settimana**, **2 settimane**,
+**1 mese**, **6 mesi** or **1 anno**. The preview shows the destination, current free space,
+cutoff date and number of snapshots. Nothing is deleted until you confirm **Elimina backup**;
+**Annulla** keeps everything. This is a one-time cleanup, not a change to your scheduled
+retention policy. The most recent snapshot and the three newest complete ones are always kept.
+
+Deleting a snapshot of millions of hard-linked files takes long (about 17 minutes each on a USB
+disk), so since 4.5 the cleanup is a job that runs in the background:
+- the menu shows how many snapshots are done, the estimated time left and the space freed so far;
+- **Pausa** / **Riprendi**, and **Annulla il resto** (the snapshot being removed is finished,
+  the others are kept);
+- it steps aside while a backup runs, stops before **Espelli disco**, and resumes by itself
+  after the backup, when the disk is connected again or after a restart;
+- files are deleted four at a time (measured 2.4x faster than one at a time).
 
 The same operation is available from the CLI:
 
@@ -486,7 +494,11 @@ The same operation is available from the CLI:
 mb4d prune --older-than 6m           # preview only
 mb4d prune --older-than 6m --yes     # permanently delete after reviewing
 mb4d prune --older-than 7d          # preserve the last seven days, preview only
+mb4d prune --older-than 7d --yes --in-app   # hand it to the menu app (progress, pause)
 ```
+
+`prune --yes` uses the same resumable job: Ctrl-C stops it between two files and the app
+goes on with it.
 
 Add `--snapshot NAME` (repeatable) to select specific age-qualified snapshots.
 Recent, protected or unknown names refuse the whole operation; omitting the age also fails.

@@ -108,7 +108,7 @@ enum CLIHandler {
           status          Show backup status
           list            List backup snapshots
           prune           Clean up old backups (preview unless --yes)
-                          --older-than 7d|1m|6m|1y [--dry-run | --yes]
+                          --older-than 7d|14d|1m|6m|1y [--dry-run | --yes [--in-app]]
                           --snapshot NAME (repeatable; requires --older-than)
           restore         Restore from backup
           config          Manage configuration
@@ -381,10 +381,39 @@ enum CLIHandler {
             if dryRun {
                 pruned = cleanup.candidates.map(\.name)
             } else {
-                let result = try cleanup.execute()
-                pruned = result.deleted
-                print("Freed: \(BackupEngine.formatBytes(result.freedBytes)) "
-                      + "(free now: \(BackupEngine.formatBytes(result.freeAfterBytes)))")
+                // The same resumable job as the menu's "Libera spazio": stopped here (Ctrl-C,
+                // the disk unplugged), the app goes on with it.
+                let names = cleanup.handOver()
+                let job = CleanupJob.add(CleanupJob.plan(destination: destination, cutoff: cleanup.cutoff, names: names))
+                if options.inApp {
+                    print("Handed to the app: \(job.pending.count) snapshot(s) to remove. Progress, pause and resume are in the menu.")
+                    return
+                }
+                let stop = stopOnSignals()
+                defer { stop.sources.forEach { $0.cancel() } }
+                var lastShown = Date.distantPast
+                do {
+                    let final = try CleanupJob.run(job, isCancelled: { stop.flag.cancelled }) { state in
+                        guard Date().timeIntervalSince(lastShown) > 30 else { return }
+                        lastShown = Date()
+                        let left = state.remainingSeconds.map { " · about \(Int($0 / 60)) min left" } ?? ""
+                        print("  \(state.done.count)/\(state.count) removed · \(Int(state.fraction * 100))%\(left)")
+                    }
+                    CleanupJob.finish()
+                    pruned = final.done
+                    let free = BackupEngine.diskFreeSpace(at: destination.path)
+                    print("Freed: \(BackupEngine.formatBytes(free > final.freeAtStart ? free - final.freeAtStart : 0)) "
+                          + "(free now: \(BackupEngine.formatBytes(free)))")
+                } catch CleanupJob.Stop.busy {
+                    // The app is already removing: the plan saved above joined it.
+                    print(yellow("The app is already cleaning up: these snapshots were added to its job."))
+                    return
+                } catch let stopped as CleanupJob.Stop {
+                    let state = CleanupJob.load()
+                    print(yellow("Cleanup paused (\(stopped)): \(state?.done.count ?? 0) of \(state?.count ?? 0) removed. "
+                                 + "The app resumes it by itself."))
+                    return
+                }
             }
         } else {
             pruned = try RetentionManager.pruneBackups(
@@ -392,6 +421,26 @@ enum CLIHandler {
         }
         print(pruned.isEmpty ? green("Nothing to prune.") : "\(dryRun ? "Would prune" : "Pruned") \(pruned.count) backup(s)")
         if dryRun && !pruned.isEmpty { print("Preview only. Add --yes to permanently delete these snapshots.") }
+    }
+
+    final class StopFlag: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value = false
+        var cancelled: Bool { lock.withLock { value } }
+        func set() { lock.withLock { value = true } }
+    }
+
+    /// Ctrl-C or SIGTERM: stop between two files instead of dying in the middle.
+    private static func stopOnSignals() -> (flag: StopFlag, sources: [DispatchSourceSignal]) {
+        let flag = StopFlag()
+        let sources = [SIGINT, SIGTERM].map { number -> DispatchSourceSignal in
+            signal(number, SIG_IGN)
+            let source = DispatchSource.makeSignalSource(signal: number, queue: .global())
+            source.setEventHandler { flag.set() }
+            source.resume()
+            return source
+        }
+        return (flag, sources)
     }
 
     private static func runList(configPath: String?) throws {

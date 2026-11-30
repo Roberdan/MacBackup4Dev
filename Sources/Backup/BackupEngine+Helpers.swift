@@ -51,6 +51,8 @@ extension BackupEngine {
             let values = try? url.resourceValues(forKeys: [.creationDateKey])
             let age = Date().timeIntervalSince(values?.creationDate ?? .distantPast)
             guard age > staleThreshold else { continue }
+            // "Libera spazio" is removing it right now, or will resume it: its job, not ours.
+            if url.lastPathComponent.hasPrefix(".deleting-"), CleanupJob.isRunning || CleanupJob.load() != nil { continue }
             // A stop ends the cleanup between two runs; the rest goes at the next backup.
             if isCancelled() { return }
             // The marker holds this very backup's PID (it is written just before): only another

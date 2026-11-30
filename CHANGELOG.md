@@ -1,5 +1,19 @@
 # Changelog
 
+## [4.5.0] - 2026-11-30
+
+### Added
+- **"Libera spazio" runs in the background and can be paused.** The menu shows how many old
+  snapshots are removed, the estimated time left and the space freed; **Pausa**, **Riprendi** and
+  **Annulla il resto**. It steps aside during a backup, stops before ejecting the disk, and
+  resumes by itself after the backup, when the disk is back or after a restart (its plan is
+  saved on the Mac). New periods: 1 and 2 weeks. `prune --yes` uses the same job (Ctrl-C stops
+  it, the app resumes it); `prune ... --yes --in-app` hands it to the app.
+
+### Changed
+- Old snapshots are deleted four files at a time: 2.4x faster on an encrypted image (100,000
+  hard-linked files: 15.3 s → 6.4 s). Also used by retention and the leftover cleanup.
+
 ## [4.4.1] - 2026-11-29
 
 ### Fixed

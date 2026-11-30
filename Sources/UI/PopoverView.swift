@@ -38,6 +38,7 @@ struct PopoverView: View {
             } else {
                 heroCard
                 if let phase = state.cleanupPhase { cleanupRow(phase) }
+                if let job = state.cleanupJob { cleanupJobCard(job) }
                 if state.appState == .error { errorCard }
                 if let result = state.restoreResult { restoreResultCard(result) }
                 issuesList.disabled(state.isEjecting)
@@ -505,6 +506,63 @@ struct PopoverView: View {
             if phase.showsProgress { ProgressView().controlSize(.small) }
             Text(phase.label).font(.system(size: 12)).foregroundColor(Look.text)
         }
+    }
+
+    private func cleanupJobCard(_ job: CleanupJob.State) -> some View {
+        let removed = job.done.count
+        let title: String
+        if state.cleanupJobRunning {
+            title = "Libero spazio · \(removed) di \(job.count) vecchi backup"
+        } else if job.pausedByUser {
+            title = "Pulizia in pausa · \(removed) di \(job.count)"
+        } else {
+            title = "Pulizia in attesa · \(removed) di \(job.count)"
+        }
+        var detail: [String] = []
+        if state.cleanupJobRunning, let seconds = job.remainingSeconds { detail.append("circa \(Self.duration(seconds))") }
+        if !state.cleanupJobRunning, !job.pausedByUser, let why = state.cleanupJobWaiting { detail.append(why) }
+        if state.cleanupFreedBytes > 0 { detail.append("liberati \(Fmt.formatBytes(state.cleanupFreedBytes))") }
+        return HStack(alignment: .top, spacing: 10) {
+            iconTile("trash.fill", Look.orange, size: 30)
+            VStack(alignment: .leading, spacing: 6) {
+                Text(title).font(.system(size: 12, weight: .semibold)).foregroundColor(Look.text)
+                GeometryReader { geo in
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(Color.white.opacity(0.08))
+                        Capsule().fill(LinearGradient(colors: [Look.gold, Look.orange], startPoint: .leading, endPoint: .trailing))
+                            .frame(width: max(6, geo.size.width * job.fraction))
+                    }
+                }
+                .frame(height: 6)
+                .accessibilityElement()
+                .accessibilityLabel("Pulizia al \(Int(job.fraction * 100)) per cento")
+                if !detail.isEmpty {
+                    Text(detail.joined(separator: " · ")).font(.system(size: 11)).foregroundColor(Look.secondaryText)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                HStack(spacing: 14) {
+                    if job.pausedByUser {
+                        Button("Riprendi") { state.onResumeCleanup?() }
+                    } else {
+                        Button("Pausa") { state.onPauseCleanup?() }
+                    }
+                    Button("Annulla il resto") { state.onStopCleanup?() }
+                        .help("Finisce il backup che sta eliminando e lascia gli altri")
+                }
+                .buttonStyle(.plain).font(.system(size: 11, weight: .semibold)).foregroundColor(Look.blue)
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(glassCard(radius: 12))
+    }
+
+    static func duration(_ seconds: Double) -> String {
+        let minutes = Int(seconds / 60)
+        if minutes < 2 { return "1 minuto" }
+        if minutes < 60 { return "\(minutes) minuti" }
+        let hours = minutes / 60, rest = minutes % 60
+        return rest == 0 ? "\(hours) h" : "\(hours) h \(rest) min"
     }
 
     @ViewBuilder

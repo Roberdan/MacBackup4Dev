@@ -32,6 +32,24 @@ extension CLIHandler {
                 s.appState = .idle
                 s.protection = summary(.protected, "Protetto · ultimo completo 2 ore fa", "oggi 07:42 · 0 errori")
             }),
+            ("pulizia", { s in
+                s.appState = .idle
+                s.protection = summary(.protected, "Protetto · ultimo completo 2 ore fa", "oggi 07:42 · 0 errori")
+                var job = CleanupJob.State(destination: "/Volumes/Backup demo/MacBackup4Dev", cutoff: now, pending: Array(repeating: "x", count: 20),
+                                           totalFiles: 31 * 2_500_000, startedAt: now, freeAtStart: 0)
+                job.done = Array(repeating: "y", count: 10); job.current = "z"
+                job.removedFiles = 26_000_000; job.activeSeconds = 3 * 3600
+                s.cleanupJob = job; s.cleanupJobRunning = true; s.cleanupFreedBytes = 61 * 1_073_741_824
+            }),
+            ("pulizia-pausa", { s in
+                s.appState = .idle
+                s.protection = summary(.protected, "Protetto · ultimo completo 2 ore fa", "oggi 07:42 · 0 errori")
+                var job = CleanupJob.State(destination: "/Volumes/Backup demo/MacBackup4Dev", cutoff: now, pending: Array(repeating: "x", count: 20),
+                                           totalFiles: 31 * 2_500_000, startedAt: now, freeAtStart: 0)
+                job.done = Array(repeating: "y", count: 11); job.removedFiles = 27_500_000; job.activeSeconds = 3 * 3600
+                s.cleanupJob = job; s.cleanupJobRunning = false; s.cleanupJobWaiting = "riprende quando colleghi il disco"
+                s.cleanupFreedBytes = 64 * 1_073_741_824
+            }),
             ("in-corso", { s in
                 s.appState = .running
                 s.protection = summary(.protected, "Protetto · ultimo completo 2 ore fa", "6 ott 22:24 · 171604 file · 0 errori")

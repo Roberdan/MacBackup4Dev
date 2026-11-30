@@ -1,12 +1,16 @@
 import Foundation
 
 enum CleanupAge: Int, CaseIterable {
+    case oneWeek = 107
+    case twoWeeks = 114
     case oneMonth = 1
     case sixMonths = 6
     case oneYear = 12
 
     var label: String {
         switch self {
+        case .oneWeek: return "1 settimana"
+        case .twoWeeks: return "2 settimane"
         case .oneMonth: return "1 mese"
         case .sixMonths: return "6 mesi"
         case .oneYear: return "1 anno"
@@ -14,8 +18,12 @@ enum CleanupAge: Int, CaseIterable {
     }
 
     func cutoff(from now: Date, calendar: Calendar = .current) -> Date {
-        // All cases are fixed, valid calendar-month offsets.
-        calendar.date(byAdding: .month, value: -rawValue, to: now)!
+        // All cases are fixed, valid calendar offsets.
+        switch self {
+        case .oneWeek: return calendar.date(byAdding: .day, value: -7, to: now)!
+        case .twoWeeks: return calendar.date(byAdding: .day, value: -14, to: now)!
+        default: return calendar.date(byAdding: .month, value: -rawValue, to: now)!
+        }
     }
 }
 
@@ -62,6 +70,9 @@ final class SnapshotCleanup {
     }
 
     var freeBytes: UInt64 { BackupEngine.diskFreeSpace(at: destination.path) }
+
+    /// Releases the destination lock without deleting (the job takes over, one snapshot at a time).
+    func handOver() -> [String] { withExtendedLifetime(lock) { candidates.map(\.name) } }
 
     func execute() throws -> CleanupResult {
         try withExtendedLifetime(lock) {
