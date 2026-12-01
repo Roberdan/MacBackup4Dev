@@ -1,5 +1,12 @@
 # Changelog
 
+## [4.6.1] - 2026-12-01
+
+### Added
+- Under the date of the last complete backup the menu says how long ago it was ("2 ore fa",
+  "30 ore fa", "3 giorni fa"), green under 24 hours, yellow from 24, red from 48: how fresh the
+  backup is at a glance.
+
 ## [4.6.0] - 2026-11-30
 
 ### Added

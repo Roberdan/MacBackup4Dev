@@ -758,7 +758,8 @@ Recovery needs the matching PostgreSQL tools and enough temporary disk space for
 ## Menu Bar App
 
 Launch the app (no arguments) to get the menu-bar popover: a dark panel lit by the state
-colour, sized to its content.
+colour, sized to its content. Under the date of the last complete backup a badge says how long
+ago it was: green under 24 hours, yellow from 24, red from 48.
 
 ```
 ┌──────────────────────────────────────────────┐

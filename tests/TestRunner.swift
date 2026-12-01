@@ -151,6 +151,7 @@ struct TestRunner {
             ("Progress.terminalIsIdle", backup.test_terminalStatusNeverClaimsWorkInProgress),
             ("Progress.activityAndFinish", backup.test_backupActivityAndFinishTimeAreExplicit),
             ("Progress.lastCompleteAlwaysVisible", backup.test_lastCompleteBackupStaysVisibleWithoutInventingAFinish),
+            ("Progress.lastCompleteFreshness", backup.test_lastCompleteFreshness),
             ("Actions.accessibleBackupDisk", backup.test_backupActionsRequireAccessibleDisk),
             ("Recovery.backupDoesNotCopyApp", recovery.test_backupFinishesWithoutRefreshingPhysicalDisk),
             ("Recovery.concurrentCopySkipped", recovery.test_competingCopyDoesNotWaitOrTouchStaging),

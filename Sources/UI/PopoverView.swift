@@ -316,12 +316,22 @@ struct PopoverView: View {
         .background(glassCard(radius: 18))
     }
 
+    private func freshnessColor(_ freshness: AppUIState.Freshness) -> Color {
+        switch freshness {
+        case .fresh: return Look.green
+        case .aging: return Look.gold
+        case .stale: return Look.red
+        }
+    }
+
     private var lastCompleteBackupSection: some View {
         let backup = state.lastCompleteBackup
+        let age = backup.map { Date().timeIntervalSince($0.date) }
+        let freshness = age.map(AppUIState.Freshness.init(age:))
         return HStack(spacing: 10) {
             Image(systemName: "clock.arrow.circlepath")
                 .font(.system(size: 19, weight: .medium))
-                .foregroundColor(backup == nil ? Look.secondaryText : Look.green)
+                .foregroundColor(freshness.map(freshnessColor) ?? Look.secondaryText)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
                 Text(backup?.isFinished == false ? "Ultimo backup completo · avviato" : "Ultimo backup completo")
@@ -334,6 +344,17 @@ struct PopoverView: View {
                         .monospacedDigit()
                         .foregroundColor(Look.text)
                         .fixedSize(horizontal: false, vertical: true)
+                    if let age, let freshness {
+                        HStack(spacing: 5) {
+                            Circle().fill(freshnessColor(freshness)).frame(width: 7, height: 7)
+                            Text(AppUIState.ageLabel(age))
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundColor(freshnessColor(freshness))
+                        }
+                        .padding(.horizontal, 8).padding(.vertical, 3)
+                        .background(Capsule().fill(freshnessColor(freshness).opacity(0.16)))
+                        .accessibilityLabel("\(AppUIState.ageLabel(age)), \(freshness.spoken)")
+                    }
                 } else {
                     Text(state.protection?.lastComplete == nil && state.protection != nil
                          ? "Non ancora eseguito" : "Data non disponibile")
