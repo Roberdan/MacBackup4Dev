@@ -257,6 +257,37 @@ final class AppUIState: ObservableObject {
         return protection?.level == .protected ? "Backup completato" : (protection?.headline ?? "Nessun backup")
     }
 
+    /// How fresh the last complete backup is (4.6.1, Roberto): green under 24 hours, yellow
+    /// from 24, red from 48.
+    enum Freshness: Equatable {
+        case fresh, aging, stale
+
+        init(age: TimeInterval) {
+            if age >= 48 * 3600 { self = .stale }
+            else if age >= 24 * 3600 { self = .aging }
+            else { self = .fresh }
+        }
+
+        var spoken: String {
+            switch self {
+            case .fresh: return "recente"
+            case .aging: return "più di un giorno"
+            case .stale: return "più di due giorni"
+            }
+        }
+    }
+
+    /// "adesso", "25 minuti fa", "1 ora fa", "26 ore fa", "3 giorni fa": hours up to two days,
+    /// so 30 hours does not read as "ieri".
+    static func ageLabel(_ age: TimeInterval) -> String {
+        let minutes = Int(max(0, age) / 60)
+        if minutes < 2 { return "adesso" }
+        if minutes < 60 { return "\(minutes) minuti fa" }
+        let hours = minutes / 60
+        if hours < 48 { return hours == 1 ? "1 ora fa" : "\(hours) ore fa" }
+        return "\(hours / 24) giorni fa"
+    }
+
     var lastCompleteBackup: (date: Date, isFinished: Bool)? {
         guard let protection, let snapshot = protection.lastComplete else { return nil }
         if let status, status.lastResult == "complete", status.lastSnapshot == snapshot,

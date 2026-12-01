@@ -176,6 +176,21 @@ final class BackupEngineTests {
         try expectEqual(state.backupHeadline, "Ultimo backup incompleto", "attention is not changed into success")
     }
 
+    /// The menu says how old the last complete backup is: green under 24 h, yellow from 24 h,
+    /// red from 48 h, in hours until two days.
+    func test_lastCompleteFreshness() throws {
+        let hour: TimeInterval = 3600
+        try expectEqual(AppUIState.Freshness(age: 23.9 * hour), .fresh, "under 24 hours: green")
+        try expectEqual(AppUIState.Freshness(age: 24 * hour), .aging, "24 hours: yellow")
+        try expectEqual(AppUIState.Freshness(age: 47.9 * hour), .aging, "under 48: still yellow")
+        try expectEqual(AppUIState.Freshness(age: 48 * hour), .stale, "48 hours: red")
+        try expectEqual(AppUIState.ageLabel(30), "adesso", "just finished")
+        try expectEqual(AppUIState.ageLabel(25 * 60), "25 minuti fa", "minutes")
+        try expectEqual(AppUIState.ageLabel(1 * hour + 59), "1 ora fa", "one hour")
+        try expectEqual(AppUIState.ageLabel(30 * hour), "30 ore fa", "hours up to two days, not 'ieri'")
+        try expectEqual(AppUIState.ageLabel(73 * hour), "3 giorni fa", "then days")
+    }
+
     func test_lastCompleteBackupStaysVisibleWithoutInventingAFinish() throws {
         let start = Date(timeIntervalSince1970: 1_791_705_600)
         let finish = start.addingTimeInterval(600)

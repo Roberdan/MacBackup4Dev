@@ -32,6 +32,16 @@ extension CLIHandler {
                 s.appState = .idle
                 s.protection = summary(.protected, "Protetto · ultimo completo 2 ore fa", "oggi 07:42 · 0 errori")
             }),
+            ("fresco-giallo", { s in
+                s.appState = .idle
+                s.protection = summary(.attention, "Ultimo completo 30 ore fa", "ieri 03:12 · 0 errori")
+                s.protection?.lastCompleteDate = now.addingTimeInterval(-30 * 3600)
+            }),
+            ("fresco-rosso", { s in
+                s.appState = .idle
+                s.protection = summary(.attention, "Ultimo completo 3 giorni fa", "27 nov 23:40 · 0 errori")
+                s.protection?.lastCompleteDate = now.addingTimeInterval(-73 * 3600)
+            }),
             ("pulizia", { s in
                 s.appState = .idle
                 s.protection = summary(.protected, "Protetto · ultimo completo 2 ore fa", "oggi 07:42 · 0 errori")
