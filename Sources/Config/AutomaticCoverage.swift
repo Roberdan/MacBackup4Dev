@@ -22,13 +22,30 @@ enum AutomaticCoverage {
                                  includeRightsManagedFiles: Bool? = nil,
                                  home: String = FileManager.default.homeDirectoryForCurrentUser.path,
                                  knownDatabaseGaps: [CoverageGap]? = nil,
-                                 alreadyRecorded: [String] = []) throws -> Preparation {
+                                 alreadyRecorded: [String] = [],
+                                 discoveryTimeLimit: TimeInterval = AutomaticCoverage.discoveryTimeLimit,
+                                 discovery: @escaping DiscoveryWalk = { discover(config: $0, home: $1, databaseGaps: $2) }) throws -> Preparation {
         let initialBytes = try Data(contentsOf: url)
         let original = try Config.load(from: url)
         var config = try Config.forBackup(from: url, selectedPaths: selectedPaths,
                                           includeRightsManagedFiles: includeRightsManagedFiles)
-        let candidates = config.coverage.autoInclude || selectedPaths != nil
-            ? discover(config: config, home: home, databaseGaps: knownDatabaseGaps) : []
+        var candidates: [CoverageGap] = []
+        if config.coverage.autoInclude || selectedPaths != nil {
+            Log.info("Preparation: looking for new folders and databases")
+            let started = Date()
+            guard let found = boundedDiscover(config: config, home: home, databaseGaps: knownDatabaseGaps,
+                                              timeLimit: discoveryTimeLimit, walk: discovery) else {
+                // A confirmed picker choice must not be saved without the discovery it relies on.
+                if selectedPaths != nil {
+                    throw NSError(domain: "AutomaticCoverage", code: 2, userInfo: [NSLocalizedDescriptionKey:
+                        "Il rilevamento delle cartelle non ha risposto in tempo. Riprova il backup."])
+                }
+                Log.warn("Preparation: discovery gave no answer in \(Int(discoveryTimeLimit)) s (a folder that never answers, usually in the cloud); backing up the saved settings, nothing added")
+                return Preparation(config: config, added: [])
+            }
+            candidates = found
+            Log.info("Preparation: discovery finished in \(Int(Date().timeIntervalSince(started) * 1000)) ms, \(found.count) candidate(s)")
+        }
         func expanded(_ path: String) -> String { ConfigDiscovery.expand(path, home: home) }
         func contains(_ parent: String, _ path: String) -> Bool {
             path == parent || path.hasPrefix(parent + "/")
@@ -155,6 +172,7 @@ enum AutomaticCoverage {
                               statusWriter: StatusWriter = StatusWriter(),
                               options: BackupRunOptions = BackupRunOptions(),
                               onPrepared: (Config) async -> Void = { _ in }) async throws -> BackupRunResult? {
+        Log.info("Backup starting: preparing the settings")
         let lastCheck = statusWriter.readCoverage()
         let savedByLastBackup = lastCheck?.addedByBackup ?? []
         let preparation = try prepareReporting(from: url, selectedPaths: selectedPaths,
@@ -171,6 +189,7 @@ enum AutomaticCoverage {
         // or the user connected, stays (the app releases its own when idle).
         var connectedHere = false
         if let share = config.encryption.networkShare, let setup = config.encryption.setup {
+            Log.info("Connecting the network share")
             connectedHere = try NAS.ensureMounted(share, expected: URL(fileURLWithPath: setup.container).deletingLastPathComponent())
         }
         defer {
@@ -182,6 +201,7 @@ enum AutomaticCoverage {
                 if connectedHere, !DestinationMove.isMoving { NAS.release(config) }
             }
         }
+        Log.info("Preparation done: starting the backup engine")
         return try await BackupEngine.run(config: config, statusWriter: statusWriter, options: runOptions)
     }
 
@@ -217,6 +237,37 @@ enum AutomaticCoverage {
         let additionalDatabases = CoverageAuditor.uncopiedDatabases(config: config, sources: newSources, home: home,
             cutoff: Date().addingTimeInterval(-30 * 86_400))
         return found + additionalDatabases.filter(eligible)
+    }
+
+    typealias DiscoveryWalk = @Sendable (Config, String, [CoverageGap]?) -> [CoverageGap]
+
+    /// Longest the preparation waits for `discover` (scar 2026-11-28: a scheduled backup logged
+    /// nothing for 6 h 12 min, blocked before the engine started).
+    static let discoveryTimeLimit: TimeInterval = 120
+
+    private final class DiscoveryBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value: [CoverageGap]?
+        func set(_ v: [CoverageGap]) { lock.withLock { value = v } }
+        var result: [CoverageGap]? { lock.withLock { value } }
+    }
+
+    /// `discover` on a thread of its own, with cloud downloads off for that thread: listing a
+    /// folder that is only in the cloud blocks in the kernel, and nothing else can interrupt it.
+    /// A thread stuck there is left behind. Nil when it did not answer in time.
+    static func boundedDiscover(config: Config, home: String, databaseGaps: [CoverageGap]?,
+                                timeLimit: TimeInterval, walk: @escaping DiscoveryWalk) -> [CoverageGap]? {
+        let box = DiscoveryBox()
+        let finished = DispatchSemaphore(value: 0)
+        let thread = Thread {
+            box.set(CoverageAuditor.withoutDownloads { walk(config, home, databaseGaps) })
+            finished.signal()
+        }
+        thread.name = "Coverage preparation"
+        thread.qualityOfService = .utility
+        thread.start()
+        guard finished.wait(timeout: .now() + timeLimit) == .success else { return nil }
+        return box.result
     }
 
     /// Private agent data: never added by itself, whatever folder holds it.
