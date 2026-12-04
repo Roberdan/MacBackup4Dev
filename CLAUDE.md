@@ -250,6 +250,13 @@ let flags = copyfile_flags_t(UInt32(0x0F))
   (`addedByBackup`, no longer in `gaps`); the next `prepareAndRun` writes them in from there
   and passes them as `alreadyRecorded`, so they are announced once. `AutomaticCoverage.Admission`
   is the one admission rule for the preparation and the backup: change it there only.
+- **Preparation is bounded (scar 2026-11-28):** a scheduled backup logged nothing for 6 h 12 min
+  before the engine started. `discover` (DevEnvironment.scan, `holdsCredentials`' directory
+  listing, link checks) ran unbounded on the calling thread, and only the audit parts had cloud
+  downloads off; a cloud-only folder blocks in the kernel. `AutomaticCoverage.boundedDiscover`
+  runs it on its own thread with `withoutDownloads` and waits `discoveryTimeLimit` (120 s); past
+  it the backup runs with the saved settings and adds nothing (a picker confirmation fails
+  instead, never saved without discovery). `prepareAndRun` logs each pre-engine step.
 - **Coverage check (4.3.4):** the check runs on a thread of its own and gets at most
   `CoverageAuditor.timeLimit` (10 minutes; about a minute on the real 171-source
   configuration). Past it the backup goes on with what was found and `coverage.json` says

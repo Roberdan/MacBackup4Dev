@@ -1,5 +1,12 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+- A scheduled backup could sit silent for hours before copying: the search for new folders ran
+  without a time limit and without switching off cloud downloads. It now has its own thread and a
+  120 s limit (the backup then runs with the saved settings), and each step before the copy is logged.
+
 ## [4.6.1] - 2026-12-01
 
 ### Added

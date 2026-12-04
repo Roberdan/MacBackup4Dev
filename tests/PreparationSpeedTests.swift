@@ -154,6 +154,29 @@ final class PreparationSpeedTests {
         }
     }
 
+    func test_aDiscoveryThatNeverAnswersDoesNotHoldTheBackup() throws {
+        let (box, url) = try fixture()
+        defer { safety.cleanup(box) }
+        let before = try Data(contentsOf: url)
+        let hang = DispatchSemaphore(value: 0)
+        let started = Date()
+        let prepared = try AutomaticCoverage.prepareReporting(
+            from: url, home: box.home, discoveryTimeLimit: 0.3,
+            discovery: { _, _, _ in _ = hang.wait(timeout: .now() + 30); return [] })
+        hang.signal()
+        try expect(Date().timeIntervalSince(started) < 10, "the preparation gives up instead of waiting")
+        try expect(prepared.added.isEmpty, "nothing is added without a discovery")
+        try expect(!prepared.config.source.paths.isEmpty, "the saved sources are still backed up")
+        try expectEqual(try Data(contentsOf: url), before, "the settings are not rewritten")
+        do {
+            _ = try AutomaticCoverage.prepareReporting(from: url, selectedPaths: ["~/existing"], home: box.home,
+                                                       discoveryTimeLimit: 0.3,
+                                                       discovery: { _, _, _ in Thread.sleep(forTimeInterval: 2); return [] })
+            throw TestFailure.failed("a picker confirmation must not be saved without discovery")
+        } catch is TestFailure { throw TestFailure.failed("a picker confirmation must not be saved without discovery") }
+        catch {}
+    }
+
     func test_aBackupDoesNotWalkTheSavedFoldersForDatabases() throws {
         let (box, url) = try fixture()
         defer { safety.cleanup(box) }
