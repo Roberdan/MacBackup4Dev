@@ -47,7 +47,7 @@ final class AutomaticCoverageTests {
             throw TestFailure.failed("real SQLite backup missing from the first snapshot")
         }
         try expectNil(record.error, "automatic SQLite backup succeeded")
-        let queried = Shell.run("/usr/bin/sqlite3", [result.snapshot.appendingPathComponent(copied).path, "SELECT value FROM saved;"])
+        let queried = Shell.run("/usr/bin/sqlite3", [try plainSQLiteCopy(result.snapshot.appendingPathComponent(copied)).path, "SELECT value FROM saved;"])
         try expectEqual(queried.stdout.trimmingCharacters(in: .whitespacesAndNewlines), "7",
                         "copied database really contains the source data")
     }

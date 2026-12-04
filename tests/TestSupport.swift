@@ -120,3 +120,11 @@ struct AppTestFixture {
         return result
     }
 }
+
+/// A saved SQLite copy as a plain, readable database: copies made since 4.7 are `.gz`.
+func plainSQLiteCopy(_ saved: URL) throws -> URL {
+    let out = saved.deletingLastPathComponent()
+        .appendingPathComponent(".plain-" + UUID().uuidString + "-" + saved.lastPathComponent.replacingOccurrences(of: ".gz", with: ""))
+    try DatabaseDumps.restoreSQLite(saved: saved, to: out)
+    return out
+}

@@ -82,9 +82,11 @@ struct TestRunner {
         let appDataCount = AppDataCountTests()
         let appRecovery = AppRecoveryTests()
         let postgres = PostgresBackupTests()
+        let databaseSaving = DatabaseSavingTests()
         let backupEnd = BackupEndTests()
 
         var suites: [(String, TestClosure)] = [
+            ("EngineDatabases.sqliteCompressed", databaseSaving.test_sqliteCopiesAreCompressedAndRestorable),
             ("EngineDatabases.recognised", engineDatabases.test_recognisesOnlyKnownEngineDatabasesInsideAChromiumProfile),
             ("EngineDatabases.notProposed", engineDatabases.test_discoveryNeverProposesEngineDatabases),
             ("EngineDatabases.ignoredAndCleaned", engineDatabases.test_savedEngineDatabasesAreIgnoredAndCleanedFromTheSettings),
@@ -396,6 +398,7 @@ struct TestRunner {
 
         if ProcessInfo.processInfo.environment["MACBACKUP_POSTGRES_TESTS"] == "1" {
             suites += [
+                ("Postgres.unchangedDumpReused", postgres.test_unchangedDumpIsHardLinkedAndChangeIsDumpedAgain),
                 ("Postgres.integratedRoundtrip", postgres.test_integratedRoundtripRetentionAndCLI),
                 ("Postgres.preflightAndCancel", postgres.test_preflightAndCancellationAreSafe),
                 ("Postgres.corruptionAndFallback", postgres.test_corruptionRefusedAndFullFallback)
