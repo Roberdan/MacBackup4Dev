@@ -3,6 +3,11 @@
 ## [Unreleased]
 
 ### Fixed
+- Reusing an unchanged PostgreSQL dump is now safe with `track_counts = off` (no reuse) and with
+  lagging statistics (the WAL position is part of the fingerprint; a standby never reuses). A reused
+  dump (`reused: true` in the manifest) no longer counts as growth for the space limit.
+
+### Fixed
 - A scheduled backup could sit silent for hours before copying: the search for new folders ran
   without a time limit and without switching off cloud downloads. It now has its own thread and a
   120 s limit (the backup then runs with the saved settings), and each step before the copy is logged.

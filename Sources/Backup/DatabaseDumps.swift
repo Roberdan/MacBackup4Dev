@@ -17,6 +17,8 @@ struct DatabaseRecord: Codable, Equatable {
     var compression: String? = nil
     /// Change detector of a plain PostgreSQL dump (4.7); a dump is reused only when it matches.
     var fingerprint: String? = nil
+    /// True when `file` is a hard link to the previous snapshot's dump: it adds no space.
+    var reused: Bool? = nil
 
     var savedDatabaseCount: Int { file == nil ? 0 : (databaseNames?.count ?? 1) }
 }
@@ -182,14 +184,19 @@ enum DatabaseDumps {
     /// Combines: server version, `pg_stat_database` row (stats_reset, rows inserted/updated/
     /// deleted: a crash that resets the statistics changes it), a hash of every relation's
     /// `relfilenode` (TRUNCATE/rewrite), every sequence's last value, and a hash of the
-    /// schema-only dump (DDL, functions, views, grants). Any failure returns nil: no reuse.
+    /// schema-only dump (DDL, functions, views, grants), and the server's WAL position: it
+    /// advances on every committed write of the cluster, so it covers counters that lag (they
+    /// are flushed up to seconds late). It is cluster-wide, so a write to another database
+    /// also forces a fresh dump (conservative). With `track_counts` off the counters stay at 0
+    /// and the fingerprint would never change: nil. A standby has no current WAL position
+    /// (the query fails): nil too. Any failure returns nil: no reuse.
     static func postgresFingerprint(database: String, environment: [String: String]?) -> String? {
         guard let psql = Shell.find(postgresBinDirectories.map { $0 + "/psql" }), let pgDump else { return nil }
         let sql = """
-        select concat_ws('|', version(),
+        select case when current_setting('track_counts') = 'on' then concat_ws('|', version(), pg_current_wal_lsn(),
           (select concat_ws(',', stats_reset, tup_inserted, tup_updated, tup_deleted) from pg_stat_database where datname = current_database()),
           (select md5(string_agg(oid || ':' || relfilenode, ',' order by oid)) from pg_class),
-          (select md5(coalesce(string_agg(schemaname || '.' || sequencename || ':' || coalesce(last_value::text, ''), ',' order by schemaname, sequencename), '')) from pg_sequences))
+          (select md5(coalesce(string_agg(schemaname || '.' || sequencename || ':' || coalesce(last_value::text, ''), ',' order by schemaname, sequencename), '')) from pg_sequences)) end
         """
         let state = Shell.run(psql, ["--no-password", "-X", "-At", "-d", database, "-c", sql], timeout: 120,
                               environment: environment, inheritEnvironment: environment == nil)
@@ -222,6 +229,7 @@ enum DatabaseDumps {
         var record = DatabaseRecord(kind: "postgres", source: database, file: nil, bytes: size)
         record.file = relative(target, to: snapshot)
         record.fingerprint = fingerprint
+        record.reused = true
         return record
     }
 

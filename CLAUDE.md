@@ -116,7 +116,9 @@ let flags = copyfile_flags_t(UInt32(0x0F))
   previous *complete* snapshot when `DatabaseRecord.fingerprint` matches: version + `pg_stat_database`
   (stats_reset, tuples ins/upd/del) + md5 of `pg_class` relfilenodes + sequence values + SHA-256 of
   `pg_dump -s` with the random `\restrict` lines removed. Taken BEFORE the dump so a racing write only
-  causes an extra dump. Any failure → no reuse. Never use a clone flag for it.
+  causes an extra dump. + `pg_current_wal_lsn()` (cluster-wide, covers lagging counters;
+  conservative: any cluster write forces a dump). `track_counts` off or a standby → no reuse. A reused
+  record has `reused: true` and `SpaceBudget.added` does not count it as growth. Any failure → no reuse. Never use a clone flag for it.
 - **Snapshot naming**: `in-progress-YYYY-MM-DD_HHmmss` during backup, renamed to `YYYY-MM-DD_HHmmss` on success.
 - **4 parallel workers (4.1.4)**: backup entry points, scanner and copy tasks use background
   priority. Disk I/O uses the SDK constants, preserves an existing passive/throttled policy
