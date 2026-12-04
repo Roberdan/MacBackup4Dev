@@ -108,6 +108,15 @@ let flags = copyfile_flags_t(UInt32(0x0F))
   only when it carries `AppCapture.dataCountRule` (a status written by 4.3.1 or earlier counted
   by the old rule and said "1 percorso non salvato" with everything selected); bump the rule
   whenever the counting changes.
+- **Database copies (4.7):** SQLite `.backup` output is gzipped (`gzip -n`) to
+  `_rustymacbackup/databases/sqlite/<rel>.gz`; the record carries `compression: "gzip"`. Records
+  without it point at a plain copy (pre-4.7): `DatabaseDumps.restoreSQLite` handles both, writing
+  beside the target and renaming, never overwriting. If gzip fails the plain copy is kept.
+  A plain-mode PostgreSQL dump (`pg_dump -Fc` is not byte-stable) is hard-linked from the
+  previous *complete* snapshot when `DatabaseRecord.fingerprint` matches: version + `pg_stat_database`
+  (stats_reset, tuples ins/upd/del) + md5 of `pg_class` relfilenodes + sequence values + SHA-256 of
+  `pg_dump -s` with the random `\restrict` lines removed. Taken BEFORE the dump so a racing write only
+  causes an extra dump. Any failure → no reuse. Never use a clone flag for it.
 - **Snapshot naming**: `in-progress-YYYY-MM-DD_HHmmss` during backup, renamed to `YYYY-MM-DD_HHmmss` on success.
 - **4 parallel workers (4.1.4)**: backup entry points, scanner and copy tasks use background
   priority. Disk I/O uses the SDK constants, preserves an existing passive/throttled policy

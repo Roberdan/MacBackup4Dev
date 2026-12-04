@@ -1,5 +1,17 @@
 # Changelog
 
+## [Unreleased]
+
+### Changed
+- **Smaller database copies.** SQLite copies are saved gzip-compressed (`<name>.gz`, manifest
+  `compression: "gzip"`), typically 3-6x smaller. Older plain copies stay valid; restore reads both
+  (`DatabaseDumps.restoreSQLite`, equivalent to `gunzip -c`).
+- **Unchanged PostgreSQL databases are not dumped again.** A plain `pg_dump` of a database whose
+  fingerprint (server version, `pg_stat_database` counters and reset time, relation `relfilenode`s,
+  sequence values, hash of the schema-only dump) matches the previous complete snapshot's is
+  hard-linked from it. The fingerprint is taken before the dump and stored in the manifest
+  (`fingerprint`); any doubt means a fresh dump.
+
 ## [4.6.1] - 2026-12-01
 
 ### Added
