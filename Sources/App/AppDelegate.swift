@@ -1172,7 +1172,6 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: - Backup disk or NAS (4.4)
 
     private func showDestination() {
-        guard !uiState.isEjecting else { return }
         popover.performClose(nil)
         if let wc = destinationWC, wc.window?.isVisible == true || destinationModel?.busy == true {
             wc.showWindow(nil)
@@ -1180,6 +1179,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             NSApp.activate(ignoringOtherApps: true)
             return
         }
+        guard uiState.canChangeDestination, !DestinationMove.isMoving else { return }
         let model = DestinationModel(currentConfig: { [weak self] in self?.freshConfig() })
         model.onDone = { [weak self] newConfig in
             guard let self else { return }

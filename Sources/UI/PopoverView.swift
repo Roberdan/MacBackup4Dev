@@ -743,8 +743,8 @@ struct PopoverView: View {
             Tile(id: state.usesNAS ? "Scollega NAS" : "Espelli disco", icon: "eject.fill", tint: Color.gray,
                  enabled: !state.isRunning && state.appState != .diskAbsent && (!state.usesNAS || state.cachedBackupAccessible),
                  action: { state.onRequestEject?() }),
-            Tile(id: "Disco o NAS", icon: "externaldrive.connected.to.line.below.fill", tint: Look.violet,
-                 enabled: !state.isRunning && state.config != nil, action: { state.onRequestDestination?() }),
+            Tile(id: "Cambia disco o NAS", icon: "externaldrive.connected.to.line.below.fill", tint: Look.violet,
+                 enabled: state.canChangeDestination, action: { state.onRequestDestination?() }),
             Tile(id: "Avvia al login\n\(state.loginItemLabel)", icon: "power.circle", tint: Look.blue,
                  enabled: state.onRequestLoginItem != nil, action: { state.onRequestLoginItem?() }),
         ]

@@ -282,6 +282,7 @@ struct TestRunner {
             ("Recovery.appKeptCurrent", onboarding.test_recoveryAppIsKeptCurrent),
             ("NAS.addresses", nas.test_shareAddressesAreUnderstoodInEveryForm),
             ("NAS.connectOnlyWhenReachable", nas.test_nasIsConnectedOnlyWhenItAnswers),
+            ("NAS.changeDestinationGate", nas.test_destinationCanBeChangedOnlyWhenNothingElseWrites),
             ("NAS.configKeepsShare", nas.test_configKeepsTheShare),
             ("NAS.summaryWithoutNAS", nas.test_summaryWithoutTheNASStillAges),
             ("NAS.historyMoves", nas.test_historyMovesToTheNewPlaceAndTheOldOneIsUntouched),

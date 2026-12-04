@@ -71,6 +71,24 @@ final class NASTests {
         try expectEqual(calls.unmounts, 2, "the unexpected mount is undone")
     }
 
+    func test_destinationCanBeChangedOnlyWhenNothingElseWrites() throws {
+        let box = try safety.makeSandbox(); defer { safety.cleanup(box) }
+        let state = AppUIState()
+        try expect(!state.canChangeDestination, "no configuration yet")
+        state.config = safety.config(box, sources: ["data"])
+        for idle in [AppState.idle, .stale, .diskAbsent, .error] {
+            state.appState = idle
+            try expect(state.canChangeDestination, "can change while \(idle)")
+        }
+        for busy in [AppState.running, .restoring, .stopping] {
+            state.appState = busy
+            try expect(!state.canChangeDestination, "cannot change while \(busy)")
+        }
+        state.appState = .idle
+        state.cleanupPhase = .deleting
+        try expect(!state.canChangeDestination, "not during a cleanup")
+    }
+
     func test_configKeepsTheShare() throws {
         let box = try safety.makeSandbox(); defer { safety.cleanup(box) }
         var cfg = safety.config(box, sources: ["data"])
