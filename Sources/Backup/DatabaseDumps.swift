@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 
 /// A consistent copy of one database, stored under `_rustymacbackup/databases/`.
 /// Database files are excluded from the plain file copy (`*.db`, `*.sqlite`): copying a live
@@ -12,6 +13,10 @@ struct DatabaseRecord: Codable, Equatable {
     var bytes: UInt64
     var error: String?
     var databaseNames: [String]? = nil
+    /// "gzip" when `file` is a gzip stream of the SQLite copy (4.7); absent for older snapshots.
+    var compression: String? = nil
+    /// Change detector of a plain PostgreSQL dump (4.7); a dump is reused only when it matches.
+    var fingerprint: String? = nil
 
     var savedDatabaseCount: Int { file == nil ? 0 : (databaseNames?.count ?? 1) }
 }
@@ -76,6 +81,7 @@ enum DatabaseDumps {
             for name in config.postgres {
                 onProgress(records.count + 1, total)
                 records.append(capturePostgres(database: name, root: root, snapshot: snapshot,
+                                               previousSnapshot: previousSnapshot,
                                                environment: postgresEnvironment))
             }
         }
@@ -107,9 +113,24 @@ enum DatabaseDumps {
         // with "unable to open database file". `.backup` only reads the source anyway.
         let result = Shell.run(sqlite3, [expanded, ".timeout 10000", ".backup '\(escaped)'"],
                                timeout: 600)
-        if result.ok, let size = fileSize(target) {
-            record.file = relative(target, to: snapshot)
-            record.bytes = size
+        if result.ok, fileSize(target) != nil {
+            // gzip -n (no name/time) replaces the copy by `<name>.gz`; restore reverses it with gunzip.
+            let packed = Shell.run("/usr/bin/gzip", ["-n", "-6", "-f", target.path], timeout: 1800)
+            let gz = URL(fileURLWithPath: target.path + ".gz")
+            if packed.ok, let size = fileSize(gz) {
+                record.file = relative(gz, to: snapshot)
+                record.bytes = size
+                record.compression = compressionGzip
+            } else {
+                try? FileManager.default.removeItem(at: gz)
+                if let size = fileSize(target) {
+                    // Compression failed: keep the plain copy rather than lose the database.
+                    record.file = relative(target, to: snapshot)
+                    record.bytes = size
+                } else {
+                    record.error = "compressione non riuscita"
+                }
+            }
         } else {
             record.error = String(result.stderr.prefix(300)).trimmingCharacters(in: .whitespacesAndNewlines)
             if record.error?.isEmpty ?? true { record.error = "copia non riuscita" }
@@ -117,7 +138,95 @@ enum DatabaseDumps {
         return record
     }
 
+    static let compressionGzip = "gzip"
+
+    /// Writes a saved SQLite copy (plain, from before 4.7, or `.gz`) to `destination`, beside it
+    /// first and renamed into place. Never overwrites an existing file.
+    static func restoreSQLite(saved: URL, to destination: URL) throws {
+        let fm = FileManager.default
+        guard !fm.fileExists(atPath: destination.path) else {
+            throw NSError(domain: "DatabaseDumps", code: 1,
+                          userInfo: [NSLocalizedDescriptionKey: "Il file esiste già: \(destination.path)"])
+        }
+        try fm.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let staged = destination.deletingLastPathComponent()
+            .appendingPathComponent(".\(destination.lastPathComponent).ripristino-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: staged) }
+        if saved.pathExtension == "gz" {
+            guard fm.createFile(atPath: staged.path, contents: nil) else {
+                throw NSError(domain: "DatabaseDumps", code: 2,
+                              userInfo: [NSLocalizedDescriptionKey: "Impossibile creare \(staged.path)"])
+            }
+            let out = try FileHandle(forWritingTo: staged)
+            defer { try? out.close() }
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/gzip")
+            process.arguments = ["-dc", saved.path]
+            process.standardOutput = out
+            let errors = Pipe()
+            process.standardError = errors
+            try process.run()
+            process.waitUntilExit()
+            guard process.terminationStatus == 0 else {
+                throw NSError(domain: "DatabaseDumps", code: 3,
+                              userInfo: [NSLocalizedDescriptionKey: "Copia compressa non leggibile: \(saved.lastPathComponent)"])
+            }
+        } else {
+            try fm.copyItem(at: saved, to: staged)   // plain copy, no clone flag
+        }
+        try fm.moveItem(at: staged, to: destination)
+    }
+
+    /// Change detector for one database, taken BEFORE the dump so that a write racing the dump
+    /// can only make the next fingerprint differ (a redundant dump), never hide a change.
+    /// Combines: server version, `pg_stat_database` row (stats_reset, rows inserted/updated/
+    /// deleted: a crash that resets the statistics changes it), a hash of every relation's
+    /// `relfilenode` (TRUNCATE/rewrite), every sequence's last value, and a hash of the
+    /// schema-only dump (DDL, functions, views, grants). Any failure returns nil: no reuse.
+    static func postgresFingerprint(database: String, environment: [String: String]?) -> String? {
+        guard let psql = Shell.find(postgresBinDirectories.map { $0 + "/psql" }), let pgDump else { return nil }
+        let sql = """
+        select concat_ws('|', version(),
+          (select concat_ws(',', stats_reset, tup_inserted, tup_updated, tup_deleted) from pg_stat_database where datname = current_database()),
+          (select md5(string_agg(oid || ':' || relfilenode, ',' order by oid)) from pg_class),
+          (select md5(coalesce(string_agg(schemaname || '.' || sequencename || ':' || coalesce(last_value::text, ''), ',' order by schemaname, sequencename), '')) from pg_sequences))
+        """
+        let state = Shell.run(psql, ["--no-password", "-X", "-At", "-d", database, "-c", sql], timeout: 120,
+                              environment: environment, inheritEnvironment: environment == nil)
+        let schema = Shell.run(pgDump, ["--no-password", "-s", "-d", database], timeout: 300,
+                               environment: environment, inheritEnvironment: environment == nil)
+        let stateText = state.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard state.ok, schema.ok, !stateText.isEmpty else { return nil }
+        // Recent pg_dump versions put a random `\restrict <key>` / `\unrestrict <key>` line in every dump.
+        let stable = schema.stdout.split(separator: "\n", omittingEmptySubsequences: false)
+            .filter { !$0.hasPrefix("\\restrict ") && !$0.hasPrefix("\\unrestrict ") }.joined(separator: "\n")
+        let digest = SHA256.hash(data: Data((stateText + "\n" + stable).utf8))
+        return digest.map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// Hard-links the previous complete snapshot's dump when its fingerprint equals `fingerprint`.
+    private static func reuseDump(database: String, fingerprint: String?, previousSnapshot: URL?,
+                                  target: URL, snapshot: URL) -> DatabaseRecord? {
+        guard let fingerprint, let previousSnapshot,
+              let manifest = SnapshotManifest.read(from: previousSnapshot), manifest.complete,
+              let old = manifest.databases.first(where: { $0.kind == "postgres" && $0.source == database
+                  && $0.error == nil && $0.fingerprint == fingerprint }),
+              let rel = old.file, !rel.hasPrefix("/"), !rel.split(separator: "/").contains(".."),
+              let size = fileSize(previousSnapshot.appendingPathComponent(rel)), size > 0 else { return nil }
+        let source = previousSnapshot.appendingPathComponent(rel)
+        var info = stat()
+        guard lstat(source.path, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else { return nil }
+        do {
+            try FileManager.default.linkItem(at: source, to: target)
+        } catch { return nil }
+        var record = DatabaseRecord(kind: "postgres", source: database, file: nil, bytes: size)
+        record.file = relative(target, to: snapshot)
+        record.fingerprint = fingerprint
+        return record
+    }
+
     static func capturePostgres(database: String, root: URL, snapshot: URL,
+                                previousSnapshot: URL? = nil,
                                 environment: [String: String]? = nil) -> DatabaseRecord {
         var record = DatabaseRecord(kind: "postgres", source: database, file: nil, bytes: 0)
         guard let pgDump else { record.error = "pg_dump non trovato"; return record }
@@ -129,12 +238,19 @@ enum DatabaseDumps {
             record.error = error.localizedDescription
             return record
         }
+        let fingerprint = postgresFingerprint(database: database, environment: environment)
+        if let reused = reuseDump(database: database, fingerprint: fingerprint, previousSnapshot: previousSnapshot,
+                                  target: target, snapshot: snapshot) {
+            Log.info("PostgreSQL \(database) unchanged: previous dump reused")
+            return reused
+        }
         // Custom format: compressed, restorable table by table with pg_restore.
         let result = Shell.run(pgDump, ["-Fc", "--no-password", "-d", database, "-f", target.path],
                                timeout: 1800, environment: environment, inheritEnvironment: environment == nil)
         if result.ok, let size = fileSize(target) {
             record.file = relative(target, to: snapshot)
             record.bytes = size
+            record.fingerprint = fingerprint
             try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: target.path)
         } else {
             record.error = String(result.stderr.prefix(300)).trimmingCharacters(in: .whitespacesAndNewlines)

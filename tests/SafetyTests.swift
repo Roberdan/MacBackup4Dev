@@ -318,8 +318,9 @@ final class SafetyTests {
             throw TestFailure.failed("database not recorded: \(result.manifest.databases)")
         }
         try expectNil(record.error, "no database error")
-        let copy = result.snapshot.appendingPathComponent(file).path
-        let count = Shell.run(sqlite, [copy, "select count(*) from t;"])
+        let restored = box.root.appendingPathComponent("restored-history.db")
+        try DatabaseDumps.restoreSQLite(saved: result.snapshot.appendingPathComponent(file), to: restored)
+        let count = Shell.run(sqlite, [restored.path, "select count(*) from t;"])
         try expectEqual(count.stdout.trimmingCharacters(in: .whitespacesAndNewlines), "3", "copy is a readable database")
     }
 
