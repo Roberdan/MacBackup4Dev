@@ -72,9 +72,9 @@ final class PreparationSpeedTests {
         try expect(!fm.fileExists(atPath: snapshot.appendingPathComponent(created).path),
                    "fixture: database files stay out of the plain copy, as in the real settings")
         let dump = snapshot.appendingPathComponent(SnapshotManifest.directoryName)
-            .appendingPathComponent(DatabaseDumps.directoryName).appendingPathComponent("sqlite").appendingPathComponent(created)
+            .appendingPathComponent(DatabaseDumps.directoryName).appendingPathComponent("sqlite").appendingPathComponent(created + ".gz")
         try expect(fm.fileExists(atPath: dump.path), "the new database is in the backup that ran after its creation: \(dump.path)")
-        let read = Shell.run("/usr/bin/sqlite3", [dump.path, "SELECT count(*) FROM t;"])
+        let read = Shell.run("/usr/bin/sqlite3", [try plainSQLiteCopy(dump).path, "SELECT count(*) FROM t;"])
         try expectEqual(read.stdout.trimmingCharacters(in: .whitespacesAndNewlines), "1", "and its copy is a readable database")
         let record = result.manifest.databases.first { $0.source == "~/" + created }
         try expect(record != nil && record?.error == nil && record?.file != nil,
@@ -224,7 +224,7 @@ final class PreparationSpeedTests {
             guard let file = record.file, record.error == nil else {
                 throw TestFailure.failed("automatic database was not saved: \(record)")
             }
-            let copied = Shell.run("/usr/bin/sqlite3", [result.snapshot.appendingPathComponent(file).path, "SELECT v FROM t;"])
+            let copied = Shell.run("/usr/bin/sqlite3", [try plainSQLiteCopy(result.snapshot.appendingPathComponent(file)).path, "SELECT v FROM t;"])
             try expect(copied.ok && copied.stdout.trimmingCharacters(in: .whitespacesAndNewlines) == "1",
                        "the database copy really contains the source data")
         }

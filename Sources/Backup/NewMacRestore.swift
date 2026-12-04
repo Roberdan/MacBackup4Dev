@@ -390,7 +390,7 @@ enum NewMacRestore {
             if dryRun { return DatabaseRestoreResult(text: "\(db.source): lo rimetterei al suo posto") }
             do {
                 try FileManager.default.createDirectory(atPath: (target as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
-                try HardLinker.copyFile(from: dump.path, to: target)
+                try DatabaseDumps.restoreSQLite(saved: dump, to: URL(fileURLWithPath: target))
                 return DatabaseRestoreResult(text: "\(db.source): ripristinato")
             } catch {
                 return DatabaseRestoreResult(text: "\(db.source): non ripristinato (\(error.localizedDescription))",

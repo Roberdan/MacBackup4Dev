@@ -52,6 +52,12 @@ final class DatabaseSavingTests {
         let back = URL(fileURLWithPath: box.root.path + "/out/old-restored.db")
         try DatabaseDumps.restoreSQLite(saved: old, to: back)
         try expect(Shell.run("/usr/bin/sqlite3", [back.path, "select count(*) from t"]).stdout.contains("20000"), "plain copy restores")
+        // The new-Mac restore step reads the compressed copy too.
+        let target = box.home + "/restored-by-step.db"
+        let step = NewMacRestore.restoreDatabase(DatabaseRecord(kind: "sqlite", source: target, file: file, bytes: record.bytes),
+                                                  snapshot: snapshot, home: box.home, dryRun: false)
+        try expect(!step.failed, "new-Mac step: \(step.text)")
+        try expect(Shell.run("/usr/bin/sqlite3", [target, "select count(*) from t"]).stdout.contains("20000"), "step restored a database, not gzip bytes")
         let legacy = try JSONDecoder().decode(DatabaseRecord.self,
             from: Data(#"{"kind":"sqlite","source":"~/a.db","file":"a.db","bytes":3}"#.utf8))
         try expectNil(legacy.compression, "old manifest decodes")
