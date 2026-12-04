@@ -29,8 +29,9 @@ final class SpaceBudgetTests {
                                         traversalErrorCount: 0, git: [], databases: [], shrinkWarning: nil,
                                         complete: true, incompleteReasons: [])
         manifest.databases = [DatabaseRecord(kind: "postgres", source: "a", file: "x.dump", bytes: 1_000),
-                              DatabaseRecord(kind: "sqlite", source: "b", file: nil, bytes: 50, error: "failed")]
-        try expectEqual(SpaceBudget.added(by: manifest), 1_100, "files plus saved database copies, not failed ones")
+                              DatabaseRecord(kind: "sqlite", source: "b", file: nil, bytes: 50, error: "failed"),
+                              DatabaseRecord(kind: "postgres", source: "c", file: "c.dump", bytes: 5_000, reused: true)]
+        try expectEqual(SpaceBudget.added(by: manifest), 1_100, "files plus saved database copies, not failed or hard-linked ones")
     }
 
     func test_limitCleanupKeepsRecentDaysAndStopsUnderTheLimit() throws {

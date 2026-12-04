@@ -399,6 +399,7 @@ struct TestRunner {
         if ProcessInfo.processInfo.environment["MACBACKUP_POSTGRES_TESTS"] == "1" {
             suites += [
                 ("Postgres.unchangedDumpReused", postgres.test_unchangedDumpIsHardLinkedAndChangeIsDumpedAgain),
+                ("Postgres.noReuseWithoutStatistics", postgres.test_noReuseWhenStatisticsAreOffOrCannotBeTrusted),
                 ("Postgres.integratedRoundtrip", postgres.test_integratedRoundtripRetentionAndCLI),
                 ("Postgres.preflightAndCancel", postgres.test_preflightAndCancellationAreSafe),
                 ("Postgres.corruptionAndFallback", postgres.test_corruptionRefusedAndFullFallback)
