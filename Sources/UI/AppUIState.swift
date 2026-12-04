@@ -101,6 +101,9 @@ final class AppUIState: ObservableObject {
     var isCleaning: Bool { cleanupPhase != nil }
     @Published var ejection: EjectionFeedback?
     var isEjecting: Bool { ejection?.phase.isBusy == true }
+    /// Changing disk or NAS never starts during a backup, restore, cleanup or eject (a move
+    /// already in progress is reopened by the app to show its progress, never started twice).
+    var canChangeDestination: Bool { config != nil && !isRunning && !isCleaning && !isEjecting }
 
     func dismissEjection() {
         guard !isEjecting else { return }
