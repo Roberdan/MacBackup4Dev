@@ -165,6 +165,11 @@ let flags = copyfile_flags_t(UInt32(0x0F))
   backed up again. Unreadable sources, disconnected source disks, no remaining sources and
   the large-drop guard still make snapshots incomplete. Glob optimization must preserve
   Unicode and slash boundaries.
+  An intentional cleanup may be confirmed for one manual run with `backup --accept-cleanup
+  LAST_COMPLETE --expected-files COUNT --yes`: the baseline must still match, a further drop
+  below 70% of the expected count is refused, all other checks remain required and the
+  manifest records the confirmation. Retention keeps the confirming snapshot and its
+  pre-cleanup baseline for 30 days; old manifests are never relabelled.
 - **The scanner → copy queue must never drop entries.** `AsyncStream` stays `.unbounded`,
   bounded by the `QUEUE_LIMIT` semaphore. `bufferingNewest`/`bufferingOldest` drop silently.
 - **Never fall back to the bare file name for a relative path** (`FileScanner`): use

@@ -338,6 +338,7 @@ mb4d list
 | `discover` | Show all detected dev tool configs |
 | `init` | Interactive setup: discover + pick disk |
 | `backup` | Run backup now; prints *Backup completo* or *Backup INCOMPLETO* with reasons |
+| `backup --accept-cleanup LAST_COMPLETE --expected-files COUNT --yes` | Accept an intentional cleanup for this manual run only; preserve all other completeness checks |
 | `stop` | Cancel a running backup |
 | `status` | Live status, last result, folder list |
 | `list` | List snapshots on disk |
@@ -366,6 +367,18 @@ mb4d list
 | `render-menu <dir>` | Debug: draw the popover content in its main states to PNG |
 | `render-onboarding <dir>` / `render-restore <backup> <dir>` | Debug: save the first-launch and Nuovo Mac windows as PNG |
 | `--version` | Print version |
+
+### After an intentional large cleanup
+
+A drop below 30% of the last complete backup's file count normally keeps the new backup
+incomplete. After checking that the deletions were intentional, use `snapshots` to identify
+the last complete backup and the remaining file count in the recent incomplete attempt,
+then run `backup --accept-cleanup LAST_COMPLETE --expected-files COUNT --yes`.
+The named baseline must still be the latest complete backup. A further drop below 70% of
+the expected count is refused; copy, scan, git, database and application errors still make
+the result incomplete. Confirmation applies only to this invocation, not scheduled backups.
+The new manifest records it and protects both itself and the pre-cleanup backup from
+retention for 30 days. Existing manifests are not relabelled.
 
 ---
 

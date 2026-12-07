@@ -33,6 +33,8 @@ struct SnapshotManifest: Codable, Equatable {
     var applications: AppCapture.Summary? = nil
     /// Items the app added to the settings by itself just before this backup (`~/` form).
     var automaticallyIncluded: [String]? = nil
+    /// Explicit, one-run acceptance of an intentional cleanup; the earlier complete copy is kept.
+    var cleanupConfirmation: CleanupConfirmation? = nil
     /// Intentional maintenance of disposable checkouts; original copy counts stay historical.
     var removedTemporaryWorktrees: [WorktreePolicy.Removal]? = nil
     /// Linked-worktree copies a snapshot still holds, found by the marker search (nil = not searched
@@ -108,6 +110,28 @@ struct SnapshotManifest: Codable, Equatable {
         return "Questo Mac ha molti meno file dell'ultimo backup "
             + "(\(processed) contro \(reference)): sembra nuovo o svuotato. "
             + "Lo snapshot non sostituisce quello buono e la pulizia è in pausa."
+    }
+}
+
+struct CleanupConfirmation: Codable, Equatable {
+    var baselineSnapshot: String
+    var expectedFiles: Int64
+
+    func validate(previous: SnapshotInfo?) throws {
+        guard RetentionManager.parseBackupName(baselineSnapshot) != nil,
+              let previous, previous.name == baselineSnapshot,
+              let manifest = previous.manifest, manifest.complete,
+              expectedFiles > 0,
+              SnapshotManifest.shrinkWarning(processed: expectedFiles, previous: manifest) != nil else {
+            throw NSError(domain: AppIdentity.name, code: 1, userInfo: [
+                NSLocalizedDescriptionKey:
+                    "Conferma della pulizia non valida: controlla l'ultimo backup completo e il numero di file atteso."
+            ])
+        }
+    }
+
+    func accepts(processed: Int64) -> Bool {
+        expectedFiles > 0 && processed > 0 && Double(processed) >= Double(expectedFiles) * 0.7
     }
 }
 

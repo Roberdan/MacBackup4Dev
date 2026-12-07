@@ -29,7 +29,7 @@ enum CLIHandler {
             case "version", "--version", "-v": print("\(AppIdentity.name) v\(version)")
             case "help", "--help", "-h": printUsage()
             case "init": try runInit(configPath: configPath)
-            case "backup": try runBackup(configPath: configPath, scheduled: subArgs.contains("--scheduled"))
+            case "backup": try runBackup(configPath: configPath, arguments: BackupOptions.parse(subArgs))
             case "stop": try runStop(configPath: configPath)
             case "status": try runStatus(configPath: configPath)
             case "prune": try runPrune(subArgs: subArgs, configPath: configPath)
@@ -105,6 +105,8 @@ enum CLIHandler {
         Commands:
           init            Setup wizard (discovers dev tool configs)
           backup          Run backup now (--scheduled: only on AC power)
+                          --accept-cleanup LAST_COMPLETE --expected-files COUNT --yes
+                          Confirm intentional deletions for this run only; keep all other checks
           stop            Stop running backup
           status          Show backup status
           list            List backup snapshots
@@ -242,7 +244,8 @@ enum CLIHandler {
         return source
     }
 
-    private static func runBackup(configPath: String?, scheduled: Bool = false) throws {
+    private static func runBackup(configPath: String?, arguments: BackupOptions) throws {
+        let scheduled = arguments.scheduled
         // Scheduled (launchd) runs only on wall power; manual runs are never gated.
         if scheduled && !PowerGate.scheduledBackupAllowed() {
             print(PowerGate.skipMessage)
@@ -258,9 +261,12 @@ enum CLIHandler {
         let sem = DispatchSemaphore(value: 0)
         final class ErrorBox: @unchecked Sendable { var error: Error? }
         let box = ErrorBox()
+        var options = BackupRunOptions()
+        options.cleanupConfirmation = arguments.cleanup
+        let runOptions = options
         Task(priority: BackupEngine.WORK_PRIORITY) {
             do {
-                if let r = try await AutomaticCoverage.prepareAndRun(from: configURL) {
+                if let r = try await AutomaticCoverage.prepareAndRun(from: configURL, options: runOptions) {
                     if r.manifest.complete {
                         print(green("Backup completo: \(r.snapshot.lastPathComponent) · \(r.manifest.filesProcessed) file"))
                     } else {
