@@ -181,6 +181,7 @@ struct TestRunner {
             ("Optimization.backgroundPolicy", optimization.test_backgroundPolicyNeverRaisesExistingPriority),
             ("Optimization.diskPolicyRestored", optimization.test_diskPolicyUsesSDKAndRestores),
             ("Optimization.concurrentDirectories", optimization.test_directoryPreparationIsConcurrentAndRunScoped),
+            ("Optimization.cloudOnlyFiles", optimization.test_cloudOnlyFilesAreSavedFromThePreviousCopyOrDownloaded),
             ("Optimization.failedDirectories", optimization.test_directoryFailuresAreNotCached),
             ("Optimization.removedDirectories", optimization.test_copyRecreatesRemovedCachedDirectory),
             ("Optimization.failedCopiesNotVanished", optimization.test_failedCopiesNeverTriggerPostSaveDisappearanceGuard),

@@ -343,6 +343,13 @@ let flags = copyfile_flags_t(UInt32(0x0F))
   makes `GitSafety` download only the repository's `SF_DATALESS` object entries (thread-scope
   materialization ON) and retry once; a remaining failure stays an error. Never turn it into a
   warning: such repositories may have no remote (4.3.14 did, and missed loose objects).
+- **Cloud-only files (4.7):** `processFile` checks `SF_DATALESS` first (lstat, no download). An
+  unchanged cloud-only file (size + mtime match the previous copy) is linked from the previous
+  snapshot and the rights-protection check reads that copy: never download what is already saved
+  (scar 2026-12-09: 37,099 Documents files errored because the check read the evicted source).
+  A new/changed one is downloaded on the copy thread (`CoverageAuditor.withDownloads`) and saved;
+  a failure stays an error, never an old copy. `GitSafety` also retries on "not a git repository"
+  after downloading cloud-only `.git` metadata; SQLite files and side files are downloaded first.
 - **NAS destination (4.4):** a NAS shared folder plays the backup disk: the encrypted
   sparsebundle lives on it (`encryption.share = "smb://user@host/share"`; `Config.diskURL` is
   the mount point). `NAS.ensureMounted` checks the SMB port first (NetFS alone waits 60 s for an

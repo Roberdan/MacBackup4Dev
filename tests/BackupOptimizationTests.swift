@@ -141,6 +141,72 @@ final class BackupOptimizationTests {
         try expect(!FileResult.skipped(path: "cache", reason: "excluded").savedFile, "skips never claim a saved file")
     }
 
+    /// 2026-12-09: macOS moved 37,099 Documents files to iCloud only and each one was an error.
+    /// Unchanged ones are linked from the previous copy (which is what gets inspected); a
+    /// changed one is downloaded and copied.
+    func test_cloudOnlyFilesAreSavedFromThePreviousCopyOrDownloaded() throws {
+        let box = try SafetyTests().makeSandbox()
+        defer { SafetyTests().cleanup(box) }
+        let s = SafetyTests()
+        func run(_ name: String, prev: String?, guardActive: Bool = true) throws -> FileResult {
+            let source = box.home + "/" + name
+            let attributes = try FileManager.default.attributesOfItem(atPath: source)
+            let entry = FileEntry(relativePath: name, absolutePath: source,
+                                  size: attributes[.size] as? UInt64 ?? 0,
+                                  mtime: attributes[.modificationDate] as? Date ?? Date())
+            let result = ResultBox<FileResult>()
+            let done = DispatchSemaphore(value: 0)
+            Task {
+                result.value = await BackupEngine.processFile(entry: entry, destFile: box.dest + "/new/" + name,
+                    prevFile: prev, protectionGuard: RightsManagementGuard(isActive: guardActive),
+                    isCloudOnly: { $0 == source })
+                done.signal()
+            }
+            guard done.wait(timeout: .now() + 10) == .success, let value = result.value else {
+                throw TestFailure.failed("processFile finishes")
+            }
+            return value
+        }
+        func copyAsPrevious(_ name: String) throws -> String {
+            let prev = box.dest + "/old/" + name
+            try FileManager.default.createDirectory(atPath: box.dest + "/old", withIntermediateDirectories: true)
+            try HardLinker.copyFile(from: box.home + "/" + name, to: prev)
+            let mtime = try FileManager.default.attributesOfItem(atPath: box.home + "/" + name)[.modificationDate] as! Date
+            HardLinker.preserveModificationTime(at: prev, mtime: mtime)
+            return prev
+        }
+        // Unchanged and unreadable here (stands in for a file that cannot be read without iCloud).
+        try s.write("stable", to: box.home + "/stable.txt")
+        let stablePrev = try copyAsPrevious("stable.txt")
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: box.home + "/stable.txt")
+        guard case .hardlinked = try run("stable.txt", prev: stablePrev) else {
+            throw TestFailure.failed("an unchanged cloud-only file is linked from its previous copy")
+        }
+        try expectEqual(try String(contentsOfFile: box.dest + "/new/stable.txt", encoding: .utf8), "stable",
+                        "the linked copy holds the content")
+        // The exclusion still applies: the previous copy is inspected.
+        try s.write("protected", to: box.home + "/doc.pfile")
+        let pfilePrev = try copyAsPrevious("doc.pfile")
+        guard case .skipped = try run("doc.pfile", prev: pfilePrev) else {
+            throw TestFailure.failed("a rights-managed cloud-only file stays excluded")
+        }
+        // New: no previous copy, it is read (downloaded) and copied.
+        try s.write("fresh", to: box.home + "/fresh.txt")
+        guard case .copied = try run("fresh.txt", prev: nil) else {
+            throw TestFailure.failed("a new cloud-only file is downloaded and copied")
+        }
+        // Changed and unreadable: never linked from a stale copy, so it stays a visible error.
+        try s.write("old", to: box.home + "/changed.txt")
+        let changedPrev = try copyAsPrevious("changed.txt")
+        try s.write("newer content", to: box.home + "/changed.txt")
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: box.home + "/changed.txt")
+        guard case .error = try run("changed.txt", prev: changedPrev) else {
+            throw TestFailure.failed("a changed file that cannot be read is an error, never an old copy")
+        }
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: box.home + "/stable.txt")
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: box.home + "/changed.txt")
+    }
+
     func test_previousMetadataRejectsSymlinksAndKeepsTolerance() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

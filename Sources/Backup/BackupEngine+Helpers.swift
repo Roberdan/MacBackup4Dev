@@ -121,7 +121,40 @@ extension BackupEngine {
 
     static func processFile(entry: FileEntry, destFile: String, prevFile: String?,
                             protectionGuard: RightsManagementGuard = RightsManagementGuard(),
-                            directories: BackupDirectories = BackupDirectories()) async -> FileResult {
+                            directories: BackupDirectories = BackupDirectories(),
+                            isCloudOnly: (String) -> Bool = CoverageAuditor.isCloudOnly) async -> FileResult {
+        guard isCloudOnly(entry.absolutePath) else {
+            return saveFile(entry: entry, destFile: destFile, prevFile: prevFile,
+                            protectionGuard: protectionGuard, directories: directories)
+        }
+        // Only in iCloud (2026-12-09: 37,099 Documents files evicted by macOS, every one an error,
+        // because the protection check reads the source first). Unchanged since the last backup:
+        // the previous copy has the same content, so it is the one inspected and linked, and
+        // nothing is downloaded. New or changed: downloaded on this thread, then saved as usual.
+        if let prev = prevFile,
+           HardLinker.shouldHardLink(sourcePath: entry.absolutePath, sourceSize: entry.size,
+                                     sourceMtime: entry.mtime, previousBackupPath: prev) {
+            do {
+                if let reason = try protectionGuard.skipReason(forFileAt: prev) {
+                    return .skipped(path: entry.relativePath, reason: reason)
+                }
+                try directories.prepare(URL(fileURLWithPath: destFile).deletingLastPathComponent().path)
+                try HardLinker.hardLink(from: prev, to: destFile)
+                return .hardlinked
+            } catch {
+                Log.warn("Cloud-only \(entry.relativePath): previous copy not reusable (\(error.localizedDescription)); downloading")
+            }
+        }
+        return CoverageAuditor.withDownloads {
+            _ = GitSafety.download(entry.absolutePath)
+            return saveFile(entry: entry, destFile: destFile, prevFile: prevFile,
+                            protectionGuard: protectionGuard, directories: directories)
+        }
+    }
+
+    private static func saveFile(entry: FileEntry, destFile: String, prevFile: String?,
+                                 protectionGuard: RightsManagementGuard,
+                                 directories: BackupDirectories) -> FileResult {
         // Apply the user's exclusion before both hard links and copies. Old snapshots
         // remain untouched, but excluded files must not enter a new snapshot.
         do {

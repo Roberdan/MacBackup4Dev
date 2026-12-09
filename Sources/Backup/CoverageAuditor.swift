@@ -89,6 +89,16 @@ enum CoverageAuditor {
         return body()
     }
 
+    /// The opposite of `withoutDownloads`, for a backup that must read a cloud-only file it has
+    /// no copy of: downloads switched on for the calling thread only, then restored.
+    static func withDownloads<T>(_ body: () -> T) -> T {
+        let kind = IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES
+        let previous = getiopolicy_np(kind, IOPOL_SCOPE_THREAD)
+        _ = setiopolicy_np(kind, IOPOL_SCOPE_THREAD, IOPOL_MATERIALIZE_DATALESS_FILES_ON)
+        defer { _ = setiopolicy_np(kind, IOPOL_SCOPE_THREAD, previous >= 0 ? previous : IOPOL_MATERIALIZE_DATALESS_FILES_DEFAULT) }
+        return body()
+    }
+
     /// What the check walks; tests replace it to stand in for a folder that never answers.
     typealias Walk = @Sendable (Config, String, Findings) -> Void
     static let fullWalk: Walk = { config, home, findings in _ = audit(config: config, home: home, findings: findings) }

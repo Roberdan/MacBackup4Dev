@@ -109,6 +109,11 @@ enum DatabaseDumps {
             record.error = error.localizedDescription
             return record
         }
+        // A database iCloud kept only in the cloud reads as "disk I/O error" (2026-12-09): bring it
+        // and its side files back to the Mac first.
+        for side in ["", "-wal", "-shm", "-journal"] where CoverageAuditor.isCloudOnly(expanded + side) {
+            _ = GitSafety.download(expanded + side)
+        }
         // `.backup` uses SQLite's online backup API: consistent even while the app writes.
         let escaped = target.path.replacingOccurrences(of: "'", with: "''")
         // No -readonly: a WAL database opened read-only cannot create its -shm file and fails

@@ -24,6 +24,12 @@
   (`fingerprint`); any doubt means a fresh dump.
 
 ### Fixed
+- **Files macOS kept only in iCloud no longer make the backup incomplete** (2026-12-09: 37,099
+  Documents files, plus git repositories and SQLite databases there). An unchanged one is linked
+  from its previous backup copy, which is the copy the rights-protection check reads, so nothing
+  is downloaded. A new or changed one is downloaded, then saved; if that fails it stays an error.
+  Git repositories whose HEAD/config/refs are cloud-only, and cloud-only SQLite databases, are
+  downloaded before being saved.
 - Reusing an unchanged PostgreSQL dump is now safe with `track_counts = off` (no reuse) and with
   lagging statistics (the WAL position is part of the fingerprint; a standby never reuses). A reused
   dump (`reused: true` in the manifest) no longer counts as growth for the space limit.
