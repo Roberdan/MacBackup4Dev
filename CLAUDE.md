@@ -344,8 +344,8 @@ let flags = copyfile_flags_t(UInt32(0x0F))
   materialization ON) and retry once; a remaining failure stays an error. Never turn it into a
   warning: such repositories may have no remote (4.3.14 did, and missed loose objects).
 - **Cloud-only files (4.7):** `processFile` checks `SF_DATALESS` first (lstat, no download). An
-  unchanged cloud-only file (size + mtime match the previous copy) is linked from the previous
-  snapshot and the rights-protection check reads that copy: never download what is already saved
+  unchanged cloud-only file (size + mtime match the previous copy) is linked from the newest
+  snapshot, or from the last complete one when the newest lacks it, and the rights-protection check reads that copy: never download what is already saved
   (scar 2026-12-09: 37,099 Documents files errored because the check read the evicted source).
   A new/changed one is downloaded on the copy thread (`CoverageAuditor.withDownloads`) and saved;
   a failure stays an error, never an old copy. `GitSafety` also retries on "not a git repository"

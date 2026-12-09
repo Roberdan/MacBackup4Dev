@@ -148,7 +148,7 @@ final class BackupOptimizationTests {
         let box = try SafetyTests().makeSandbox()
         defer { SafetyTests().cleanup(box) }
         let s = SafetyTests()
-        func run(_ name: String, prev: String?, guardActive: Bool = true) throws -> FileResult {
+        func run(_ name: String, prev: String?, complete: String? = nil, guardActive: Bool = true) throws -> FileResult {
             let source = box.home + "/" + name
             let attributes = try FileManager.default.attributesOfItem(atPath: source)
             let entry = FileEntry(relativePath: name, absolutePath: source,
@@ -158,7 +158,7 @@ final class BackupOptimizationTests {
             let done = DispatchSemaphore(value: 0)
             Task {
                 result.value = await BackupEngine.processFile(entry: entry, destFile: box.dest + "/new/" + name,
-                    prevFile: prev, protectionGuard: RightsManagementGuard(isActive: guardActive),
+                    prevFile: prev, completeFile: complete, protectionGuard: RightsManagementGuard(isActive: guardActive),
                     isCloudOnly: { $0 == source })
                 done.signal()
             }
@@ -184,6 +184,11 @@ final class BackupOptimizationTests {
         }
         try expectEqual(try String(contentsOfFile: box.dest + "/new/stable.txt", encoding: .utf8), "stable",
                         "the linked copy holds the content")
+        try FileManager.default.removeItem(atPath: box.dest + "/new/stable.txt")
+        // The newest snapshot lacks it (that run failed on it): the last complete one is used.
+        guard case .hardlinked = try run("stable.txt", prev: box.dest + "/missing/stable.txt", complete: stablePrev) else {
+            throw TestFailure.failed("an unchanged cloud-only file is linked from the last complete snapshot")
+        }
         // The exclusion still applies: the previous copy is inspected.
         try s.write("protected", to: box.home + "/doc.pfile")
         let pfilePrev = try copyAsPrevious("doc.pfile")

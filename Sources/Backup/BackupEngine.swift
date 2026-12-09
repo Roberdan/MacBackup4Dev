@@ -348,10 +348,12 @@ enum BackupEngine {
 
                     let destFile = inProgressURL.appendingPathComponent(file.relativePath).path
                     let prevFile = latestBackup.map { $0.appendingPathComponent(file.relativePath).path }
+                    let completeFile = previousComplete.map { $0.url.appendingPathComponent(file.relativePath).path }
 
                     group.addTask(priority: WORK_PRIORITY) {
                         (await BackupEngine.processFile(entry: file, destFile: destFile,
-                                                        prevFile: prevFile, protectionGuard: protectionGuard,
+                                                        prevFile: prevFile, completeFile: completeFile,
+                                                        protectionGuard: protectionGuard,
                                                         directories: directories), file)
                     }
                     inFlight += 1

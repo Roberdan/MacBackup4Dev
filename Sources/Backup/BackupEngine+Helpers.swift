@@ -120,6 +120,7 @@ extension BackupEngine {
     }
 
     static func processFile(entry: FileEntry, destFile: String, prevFile: String?,
+                            completeFile: String? = nil,
                             protectionGuard: RightsManagementGuard = RightsManagementGuard(),
                             directories: BackupDirectories = BackupDirectories(),
                             isCloudOnly: (String) -> Bool = CoverageAuditor.isCloudOnly) async -> FileResult {
@@ -131,9 +132,11 @@ extension BackupEngine {
         // because the protection check reads the source first). Unchanged since the last backup:
         // the previous copy has the same content, so it is the one inspected and linked, and
         // nothing is downloaded. New or changed: downloaded on this thread, then saved as usual.
-        if let prev = prevFile,
-           HardLinker.shouldHardLink(sourcePath: entry.absolutePath, sourceSize: entry.size,
-                                     sourceMtime: entry.mtime, previousBackupPath: prev) {
+        // The newest snapshot may be an incomplete one that failed on this very file: the last
+        // complete one is tried as well.
+        for prev in [prevFile, completeFile].compactMap({ $0 })
+        where HardLinker.shouldHardLink(sourcePath: entry.absolutePath, sourceSize: entry.size,
+                                        sourceMtime: entry.mtime, previousBackupPath: prev) {
             do {
                 if let reason = try protectionGuard.skipReason(forFileAt: prev) {
                     return .skipped(path: entry.relativePath, reason: reason)
