@@ -114,6 +114,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     private var lastNASUse = Date.distantPast
     private var nasConnecting = false
     private var lastNASCatchUpCheck = Date.distantPast
+    private let storeProbe = StoreProbe()
+    private var storeAnswering = true
     private let popover = NSPopover()
     private var outsideClickMonitor: Any?
     private var uiState: AppUIState!
@@ -1219,11 +1221,17 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             uiState.cachedBackupAccessible = false
             return false
         }
-        var directory: ObjCBool = false
-        let accessible = BackupEngine.isVolumeReallyMounted(config.diskURL.path)
-            && BackupEngine.isVolumeReallyMounted(config.destination.path)
-            && FileManager.default.fileExists(atPath: config.destination.path, isDirectory: &directory)
-            && directory.boolValue
+        guard BackupEngine.isVolumeReallyMounted(config.diskURL.path),
+              BackupEngine.isVolumeReallyMounted(config.destination.path) else {
+            uiState.cachedBackupAccessible = false
+            uiState.cachedHasBackups = false
+            return false
+        }
+        let answer = storeProbe.answer(config.destination.path)
+        storeAnswering = answer != .busy
+        // The volume is there but not answering (macOS is checking it): keep what we knew.
+        if answer == .busy { return uiState.cachedBackupAccessible }
+        let accessible = answer == .present
         uiState.cachedBackupAccessible = accessible
         if !accessible { uiState.cachedHasBackups = false }
         return accessible
@@ -1656,9 +1664,11 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         uiState.config = config
         uiState.onBattery = PowerGate.currentSource() != .ac
         // F-19: update cached disk-state values (disk I/O here, not in SwiftUI render)
-        uiState.cachedHasBackups = accessible && config.map {
-            !SnapshotCatalog.list(at: URL(fileURLWithPath: $0.destination.path)).isEmpty
-        } == true
+        if storeAnswering {
+            uiState.cachedHasBackups = accessible && config.map {
+                !SnapshotCatalog.list(at: URL(fileURLWithPath: $0.destination.path)).isEmpty
+            } == true
+        }
         uiState.cachedCanUndo = RestoreEngine.hasPreRestoreBackup() || latestUndoDir() != nil
         refreshProtection(force: forceProtection)
         if let completed = uiState.status?.lastCompleted, !completed.isEmpty, completed != lastPendingCompletion {
@@ -1700,7 +1710,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                                    intervalMinutes: uiState.schedule?.intervalMinutes) else { return }
         lastNASCatchUpCheck = Date()
         guard let share = config.encryption.networkShare else {
-            guard BackupEngine.isVolumeReallyMounted(config.diskURL.path) else { return }
+            guard storeAnswering, BackupEngine.isVolumeReallyMounted(config.diskURL.path) else { return }
             Log.info("The backup disk is connected and the last complete backup is old: starting it now")
             handleRequestBackup()
             return

@@ -12,7 +12,8 @@ extension BackupEngine {
         guard let vols = FileManager.default.mountedVolumeURLs(
             includingResourceValuesForKeys: nil,
             options: []) else { return false }
-        let target = URL(fileURLWithPath: path).standardized.path
+        // isDirectory: given, so no stat: a volume under check would block it (2026-12-10).
+        let target = URL(fileURLWithPath: path, isDirectory: true).standardized.path
         return vols.contains { vol in
             let vp = vol.standardized.path
             if target.hasPrefix("/Volumes/") && !vp.hasPrefix("/Volumes/") { return false }

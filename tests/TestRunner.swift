@@ -293,6 +293,7 @@ struct TestRunner {
             ("NAS.configKeepsShare", nas.test_configKeepsTheShare),
             ("NAS.summaryWithoutNAS", nas.test_summaryWithoutTheNASStillAges),
             ("NAS.overdueCaughtUp", nas.test_overdueBackupIsCaughtUp),
+            ("NAS.storeProbe", nas.test_storeProbeNeverHoldsTheCaller),
             ("NAS.historyMoves", nas.test_historyMovesToTheNewPlaceAndTheOldOneIsUntouched),
             ("Encryption.passwordRules", encryption.test_passwordRules),
             ("Encryption.keychainStatus", encryption.test_keychainStatusFailsClosed),

@@ -424,6 +424,11 @@ of a real bug report ("why is OneDrive even in the list").
 
 ## UI State
 
+- **Never stat the store on the main thread (scar 2026-12-10):** after an unclean close macOS runs
+  `fsck_apfs` on it and every stat waits; the menu froze. `refreshBackupAccess` asks
+  `StoreProbe` (background stat, waits at most 0.5 s, `.busy` while one is pending, keeps the
+  previous state); `isVolumeReallyMounted` builds its URL with `isDirectory: true` (no stat).
+
 - `AppUIState.hasBackups` calls `RestoreEngine.findBackupSnapshots()` as a computed property — **disk I/O in view layer**. Do not make it worse; cache this.
 - Stop button sets UI to idle before engine fully drains — expected, tracked as P2.
 

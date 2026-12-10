@@ -24,6 +24,9 @@
   (`fingerprint`); any doubt means a fresh dump.
 
 ### Fixed
+- **The menu app no longer freezes while macOS checks the backup disk** ("not responding" after
+  the Mac slept with the backup open). The check of the backup folder runs in the background and
+  the menu keeps what it knew until the disk answers again.
 - **A missed nightly backup is done as soon as possible.** If the Mac was asleep (or woke only for
   a moment and the disk was not there), the menu app starts the backup once the disk is connected,
   the Mac is on wall power and the last complete backup is older than the schedule plus 2 hours

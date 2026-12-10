@@ -117,6 +117,21 @@ final class NASTests {
         try expect(AppDelegate.backupIsOverdue(lastComplete: nil, intervalMinutes: nil, now: now), "never backed up is overdue")
     }
 
+    /// 2026-12-10: a stat on the store waited while macOS checked it and froze the menu app.
+    func test_storeProbeNeverHoldsTheCaller() throws {
+        let gate = DispatchSemaphore(value: 0)
+        let probe = StoreProbe(check: { _ in gate.wait(); return true })
+        let started = Date()
+        try expectEqual(probe.answer("/Volumes/x", patience: 0.2), .busy, "a volume that does not answer is busy")
+        try expectEqual(probe.answer("/Volumes/x", patience: 5), .busy, "no second stat while one is pending")
+        try expect(Date().timeIntervalSince(started) < 2, "the caller is never held")
+        gate.signal()
+        Thread.sleep(forTimeInterval: 0.2)
+        try expectEqual(StoreProbe(check: { _ in true }).answer("/x"), .present, "an answering volume is present")
+        try expectEqual(StoreProbe(check: { _ in false }).answer("/x"), .absent, "a missing folder is absent")
+        try expectEqual(StoreProbe().answer(FileManager.default.temporaryDirectory.path), .present, "real stat works")
+    }
+
     func test_summaryWithoutTheNASStillAges() throws {
         let box = try safety.makeSandbox(); defer { safety.cleanup(box) }
         let dest = URL(fileURLWithPath: box.dest)
