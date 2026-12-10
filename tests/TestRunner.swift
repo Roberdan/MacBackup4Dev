@@ -440,7 +440,12 @@ struct TestRunner {
         print("\n\(passed + failed) tests, \(passed) passed, \(failed) failed")
         if !failedNames.isEmpty {
             print("Failed: \(failedNames.joined(separator: ", "))")
+            // exit() skips the defer: remove the store state here; the log stays for the failure.
+            try? FileManager.default.removeItem(at: storeState)
+            print("Log: \(Log.logURL.path)")
             exit(1)
         }
+        // A passing run leaves nothing behind in the temporary folder (2026-12-10: 45 old logs).
+        try? FileManager.default.removeItem(at: Log.logURL)
     }
 }
