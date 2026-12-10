@@ -24,6 +24,10 @@
   (`fingerprint`); any doubt means a fresh dump.
 
 ### Fixed
+- **A missed nightly backup is done as soon as possible.** If the Mac was asleep (or woke only for
+  a moment and the disk was not there), the menu app starts the backup once the disk is connected,
+  the Mac is on wall power and the last complete backup is older than the schedule plus 2 hours
+  (until now only a NAS was caught up this way; the next try was a day later).
 - **Files macOS kept only in iCloud no longer make the backup incomplete** (2026-12-09: 37,099
   Documents files, plus git repositories and SQLite databases there). An unchanged one is linked
   from its previous backup copy, which is the copy the rights-protection check reads, so nothing

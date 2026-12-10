@@ -350,6 +350,11 @@ let flags = copyfile_flags_t(UInt32(0x0F))
   A new/changed one is downloaded on the copy thread (`CoverageAuditor.withDownloads`) and saved;
   a failure stays an error, never an old copy. `GitSafety` also retries on "not a git repository"
   after downloading cloud-only `.git` metadata; SQLite files and side files are downloaded first.
+- **Missed scheduled backups (4.7):** the menu app's status poll (`catchUpNASBackup`) starts a
+  backup when the schedule is on, on wall power, nothing runs, the disk (`diskURL` mounted) or
+  NAS is there and `backupIsOverdue` (last complete older than the interval + 2 h); at most one
+  attempt per 30 minutes. Scar 2026-12-10: a 2-minute night wake ran the job before the disk was
+  back and the next try was a day later.
 - **NAS destination (4.4):** a NAS shared folder plays the backup disk: the encrypted
   sparsebundle lives on it (`encryption.share = "smb://user@host/share"`; `Config.diskURL` is
   the mount point). `NAS.ensureMounted` checks the SMB port first (NetFS alone waits 60 s for an

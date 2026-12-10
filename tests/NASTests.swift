@@ -104,6 +104,19 @@ final class NASTests {
 
     /// The NAS is disconnected between backups: the menu still knows "protected since when",
     /// and it still ages (two days later it is no longer "protected").
+    /// 2026-12-10: the midnight run failed during a two-minute night wake; the next try was a day
+    /// later. A backup is overdue after one interval plus 2 hours, and caught up then.
+    func test_overdueBackupIsCaughtUp() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        try expect(!AppDelegate.backupIsOverdue(lastComplete: now.addingTimeInterval(-25 * 3600), intervalMinutes: nil, now: now),
+                   "a day and one hour is still within the daily schedule's margin")
+        try expect(AppDelegate.backupIsOverdue(lastComplete: now.addingTimeInterval(-27 * 3600), intervalMinutes: nil, now: now),
+                   "a missed nightly backup is overdue the next morning")
+        try expect(AppDelegate.backupIsOverdue(lastComplete: now.addingTimeInterval(-4 * 3600), intervalMinutes: 60, now: now),
+                   "hourly schedules use their own interval")
+        try expect(AppDelegate.backupIsOverdue(lastComplete: nil, intervalMinutes: nil, now: now), "never backed up is overdue")
+    }
+
     func test_summaryWithoutTheNASStillAges() throws {
         let box = try safety.makeSandbox(); defer { safety.cleanup(box) }
         let dest = URL(fileURLWithPath: box.dest)
