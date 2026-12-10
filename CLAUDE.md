@@ -165,6 +165,11 @@ let flags = copyfile_flags_t(UInt32(0x0F))
   backed up again. Unreadable sources, disconnected source disks, no remaining sources and
   the large-drop guard still make snapshots incomplete. Glob optimization must preserve
   Unicode and slash boundaries.
+  An intentional cleanup may be confirmed for one manual run with `backup --accept-cleanup
+  LAST_COMPLETE --expected-files COUNT --yes`: the baseline must still match, a further drop
+  below 70% of the expected count is refused, all other checks remain required and the
+  manifest records the confirmation. Retention keeps the confirming snapshot and its
+  pre-cleanup baseline for 30 days; old manifests are never relabelled.
 - **The scanner → copy queue must never drop entries.** `AsyncStream` stays `.unbounded`,
   bounded by the `QUEUE_LIMIT` semaphore. `bufferingNewest`/`bufferingOldest` drop silently.
 - **Never fall back to the bare file name for a relative path** (`FileScanner`): use
@@ -338,6 +343,18 @@ let flags = copyfile_flags_t(UInt32(0x0F))
   makes `GitSafety` download only the repository's `SF_DATALESS` object entries (thread-scope
   materialization ON) and retry once; a remaining failure stays an error. Never turn it into a
   warning: such repositories may have no remote (4.3.14 did, and missed loose objects).
+- **Cloud-only files (4.7):** `processFile` checks `SF_DATALESS` first (lstat, no download). An
+  unchanged cloud-only file (size + mtime match the previous copy) is linked from the newest
+  snapshot, or from the last complete one when the newest lacks it, and the rights-protection check reads that copy: never download what is already saved
+  (scar 2026-12-09: 37,099 Documents files errored because the check read the evicted source).
+  A new/changed one is downloaded on the copy thread (`CoverageAuditor.withDownloads`) and saved;
+  a failure stays an error, never an old copy. `GitSafety` also retries on "not a git repository"
+  after downloading cloud-only `.git` metadata; SQLite files and side files are downloaded first.
+- **Missed scheduled backups (4.7):** the menu app's status poll (`catchUpNASBackup`) starts a
+  backup when the schedule is on, on wall power, nothing runs, the disk (`diskURL` mounted) or
+  NAS is there and `backupIsOverdue` (last complete older than the interval + 2 h); at most one
+  attempt per 30 minutes. Scar 2026-12-10: a 2-minute night wake ran the job before the disk was
+  back and the next try was a day later.
 - **NAS destination (4.4):** a NAS shared folder plays the backup disk: the encrypted
   sparsebundle lives on it (`encryption.share = "smb://user@host/share"`; `Config.diskURL` is
   the mount point). `NAS.ensureMounted` checks the SMB port first (NetFS alone waits 60 s for an
@@ -406,6 +423,11 @@ tree even though `BackupEngine` would still block it at run time — confusing, 
 of a real bug report ("why is OneDrive even in the list").
 
 ## UI State
+
+- **Never stat the store on the main thread (scar 2026-12-10):** after an unclean close macOS runs
+  `fsck_apfs` on it and every stat waits; the menu froze. `refreshBackupAccess` asks
+  `StoreProbe` (background stat, waits at most 0.5 s, `.busy` while one is pending, keeps the
+  previous state); `isVolumeReallyMounted` builds its URL with `isDirectory: true` (no stat).
 
 - `AppUIState.hasBackups` calls `RestoreEngine.findBackupSnapshots()` as a computed property — **disk I/O in view layer**. Do not make it worse; cache this.
 - Stop button sets UI to idle before engine fully drains — expected, tracked as P2.

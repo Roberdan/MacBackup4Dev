@@ -12,7 +12,8 @@ extension BackupEngine {
         guard let vols = FileManager.default.mountedVolumeURLs(
             includingResourceValuesForKeys: nil,
             options: []) else { return false }
-        let target = URL(fileURLWithPath: path).standardized.path
+        // isDirectory: given, so no stat: a volume under check would block it (2026-12-10).
+        let target = URL(fileURLWithPath: path, isDirectory: true).standardized.path
         return vols.contains { vol in
             let vp = vol.standardized.path
             if target.hasPrefix("/Volumes/") && !vp.hasPrefix("/Volumes/") { return false }
@@ -120,8 +121,44 @@ extension BackupEngine {
     }
 
     static func processFile(entry: FileEntry, destFile: String, prevFile: String?,
+                            completeFile: String? = nil,
                             protectionGuard: RightsManagementGuard = RightsManagementGuard(),
-                            directories: BackupDirectories = BackupDirectories()) async -> FileResult {
+                            directories: BackupDirectories = BackupDirectories(),
+                            isCloudOnly: (String) -> Bool = CoverageAuditor.isCloudOnly) async -> FileResult {
+        guard isCloudOnly(entry.absolutePath) else {
+            return saveFile(entry: entry, destFile: destFile, prevFile: prevFile,
+                            protectionGuard: protectionGuard, directories: directories)
+        }
+        // Only in iCloud (2026-12-09: 37,099 Documents files evicted by macOS, every one an error,
+        // because the protection check reads the source first). Unchanged since the last backup:
+        // the previous copy has the same content, so it is the one inspected and linked, and
+        // nothing is downloaded. New or changed: downloaded on this thread, then saved as usual.
+        // The newest snapshot may be an incomplete one that failed on this very file: the last
+        // complete one is tried as well.
+        for prev in [prevFile, completeFile].compactMap({ $0 })
+        where HardLinker.shouldHardLink(sourcePath: entry.absolutePath, sourceSize: entry.size,
+                                        sourceMtime: entry.mtime, previousBackupPath: prev) {
+            do {
+                if let reason = try protectionGuard.skipReason(forFileAt: prev) {
+                    return .skipped(path: entry.relativePath, reason: reason)
+                }
+                try directories.prepare(URL(fileURLWithPath: destFile).deletingLastPathComponent().path)
+                try HardLinker.hardLink(from: prev, to: destFile)
+                return .hardlinked
+            } catch {
+                Log.warn("Cloud-only \(entry.relativePath): previous copy not reusable (\(error.localizedDescription)); downloading")
+            }
+        }
+        return CoverageAuditor.withDownloads {
+            _ = GitSafety.download(entry.absolutePath)
+            return saveFile(entry: entry, destFile: destFile, prevFile: prevFile,
+                            protectionGuard: protectionGuard, directories: directories)
+        }
+    }
+
+    private static func saveFile(entry: FileEntry, destFile: String, prevFile: String?,
+                                 protectionGuard: RightsManagementGuard,
+                                 directories: BackupDirectories) -> FileResult {
         // Apply the user's exclusion before both hard links and copies. Old snapshots
         // remain untouched, but excluded files must not enter a new snapshot.
         do {

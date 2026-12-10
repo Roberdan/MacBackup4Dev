@@ -117,9 +117,13 @@ enum GitSafety {
         var fetchedCloudObjects = false
         func g(_ args: [String], timeout: TimeInterval = 120) -> Shell.Result {
             let r = Shell.run(git, ["-C", path] + args, timeout: timeout, environment: ["LC_ALL": "C"])
-            guard !r.ok, !fetchedCloudObjects, isCloudDeadlock(r.stderr) else { return r }
+            guard !r.ok, !fetchedCloudObjects,
+                  isCloudDeadlock(r.stderr) || r.stderr.contains("not a git repository") else { return r }
             fetchedCloudObjects = true
-            let evicted = cloudOnlyObjects(repository, isCloudOnly: isCloudOnly)
+            // HEAD, config and refs can be cloud-only too: git then calls it "not a git repository".
+            let evicted = cloudOnlyMetadata(repository, isCloudOnly: isCloudOnly)
+                + cloudOnlyObjects(repository, isCloudOnly: isCloudOnly)
+            guard !evicted.isEmpty else { return r }
             let fetched = evicted.filter(download).count
             Log.info("Git: \(rel): \(evicted.count) file solo su iCloud, \(fetched) riscaricati; riprovo")
             return Shell.run(git, ["-C", path] + args, timeout: timeout, environment: ["LC_ALL": "C"])
@@ -250,6 +254,23 @@ enum GitSafety {
     /// (2026-11-28, repositories in iCloud Documents with no remote: their only other copy).
     static func isCloudDeadlock(_ stderr: String) -> Bool {
         stderr.contains(String(cString: strerror(EDEADLK)))
+    }
+
+    /// Cloud-only entries of `.git` outside the object store (HEAD, config, refs, index…).
+    static func cloudOnlyMetadata(_ repository: URL, isCloudOnly: (String) -> Bool) -> [String] {
+        let git = repository.appendingPathComponent(".git").path
+        if isCloudOnly(git) { return [git] }
+        var found: [String] = []
+        guard let walk = FileManager.default.enumerator(atPath: git) else { return [] }
+        while let rel = walk.nextObject() as? String {
+            if rel == "objects" { walk.skipDescendants(); continue }
+            let path = git + "/" + rel
+            if isCloudOnly(path) {
+                found.append(path)
+                if (walk.fileAttributes?[.type] as? FileAttributeType) == .typeDirectory { walk.skipDescendants() }
+            }
+        }
+        return found.sorted()
     }
 
     /// Every cloud-only entry of the repository's object store (lstat: listing a folder that is

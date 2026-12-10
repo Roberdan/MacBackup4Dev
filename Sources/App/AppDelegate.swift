@@ -114,6 +114,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     private var lastNASUse = Date.distantPast
     private var nasConnecting = false
     private var lastNASCatchUpCheck = Date.distantPast
+    private let storeProbe = StoreProbe()
+    private var storeAnswering = true
     private let popover = NSPopover()
     private var outsideClickMonitor: Any?
     private var uiState: AppUIState!
@@ -1219,11 +1221,17 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             uiState.cachedBackupAccessible = false
             return false
         }
-        var directory: ObjCBool = false
-        let accessible = BackupEngine.isVolumeReallyMounted(config.diskURL.path)
-            && BackupEngine.isVolumeReallyMounted(config.destination.path)
-            && FileManager.default.fileExists(atPath: config.destination.path, isDirectory: &directory)
-            && directory.boolValue
+        guard BackupEngine.isVolumeReallyMounted(config.diskURL.path),
+              BackupEngine.isVolumeReallyMounted(config.destination.path) else {
+            uiState.cachedBackupAccessible = false
+            uiState.cachedHasBackups = false
+            return false
+        }
+        let answer = storeProbe.answer(config.destination.path)
+        storeAnswering = answer != .busy
+        // The volume is there but not answering (macOS is checking it): keep what we knew.
+        if answer == .busy { return uiState.cachedBackupAccessible }
+        let accessible = answer == .present
         uiState.cachedBackupAccessible = accessible
         if !accessible { uiState.cachedHasBackups = false }
         return accessible
@@ -1656,9 +1664,11 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         uiState.config = config
         uiState.onBattery = PowerGate.currentSource() != .ac
         // F-19: update cached disk-state values (disk I/O here, not in SwiftUI render)
-        uiState.cachedHasBackups = accessible && config.map {
-            !SnapshotCatalog.list(at: URL(fileURLWithPath: $0.destination.path)).isEmpty
-        } == true
+        if storeAnswering {
+            uiState.cachedHasBackups = accessible && config.map {
+                !SnapshotCatalog.list(at: URL(fileURLWithPath: $0.destination.path)).isEmpty
+            } == true
+        }
         uiState.cachedCanUndo = RestoreEngine.hasPreRestoreBackup() || latestUndoDir() != nil
         refreshProtection(force: forceProtection)
         if let completed = uiState.status?.lastCompleted, !completed.isEmpty, completed != lastPendingCompletion {
@@ -1682,16 +1692,29 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         resumeCleanupIfNeeded()
     }
 
-    /// A scheduled backup skipped away from home is done when the NAS answers again: at most
-    /// one check every 30 minutes, only with a schedule on, on wall power and nothing running.
+    /// More than one scheduled interval plus 2 hours since the last complete backup.
+    nonisolated static func backupIsOverdue(lastComplete: Date?, intervalMinutes: Int?, now: Date = Date()) -> Bool {
+        let interval = TimeInterval((intervalMinutes ?? 24 * 60) * 60)
+        return lastComplete.map { now.timeIntervalSince($0) > interval + 2 * 3600 } ?? true
+    }
+
+    /// A scheduled backup that could not run (away from home for a NAS; for a disk, 2026-12-10:
+    /// the Mac woke for two minutes at night, the disk was not there yet, the run failed and the
+    /// next try was a day later) is done as soon as the disk or NAS is there again: at most one
+    /// check every 30 minutes, only with a schedule on, on wall power and nothing running.
     private func catchUpNASBackup() {
-        guard let config, let share = config.encryption.networkShare, uiState.schedule?.installed == true,
+        guard let config, uiState.schedule?.installed == true,
               !uiState.isRunning, !isDiskBusy, !nasConnecting, PowerGate.scheduledBackupAllowed(),
-              Date().timeIntervalSince(lastNASCatchUpCheck) > 1800 else { return }
-        let last = uiState.protection?.lastCompleteDate
-        let interval = TimeInterval((uiState.schedule?.intervalMinutes ?? 24 * 60) * 60)
-        guard last.map({ Date().timeIntervalSince($0) > interval + 2 * 3600 }) ?? true else { return }
+              Date().timeIntervalSince(lastNASCatchUpCheck) > 1800,
+              Self.backupIsOverdue(lastComplete: uiState.protection?.lastCompleteDate,
+                                   intervalMinutes: uiState.schedule?.intervalMinutes) else { return }
         lastNASCatchUpCheck = Date()
+        guard let share = config.encryption.networkShare else {
+            guard storeAnswering, BackupEngine.isVolumeReallyMounted(config.diskURL.path) else { return }
+            Log.info("The backup disk is connected and the last complete backup is old: starting it now")
+            handleRequestBackup()
+            return
+        }
         DispatchQueue.global(qos: .utility).async { [weak self, share] in
             let reachable = NAS.boundary.reachable(share.host, NAS.reachTimeout)
             DispatchQueue.main.async { [weak self, reachable] in

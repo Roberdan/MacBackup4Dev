@@ -111,11 +111,22 @@ enum RetentionManager {
     /// fill the gap; a manual cleanup the user previews and confirms protects complete ones only.
     /// Incomplete snapshots are never protected: they are exactly what may go.
     static func protectedNames(_ backups: [BackupEntry], keepComplete: Int = 3,
-                               fillWithUnverified: Bool = true) -> Set<String> {
+                               fillWithUnverified: Bool = true, now: Date = Date()) -> Set<String> {
         var complete: [String] = []
         var unverified: [String] = []
+        var beforeCleanup: Set<String> = []
         for backup in backups {   // newest first
-            switch SnapshotManifest.read(from: backup.url) {
+            let manifest = SnapshotManifest.read(from: backup.url)
+            if let confirmation = manifest?.cleanupConfirmation,
+               RetentionManager.parseBackupName(confirmation.baselineSnapshot) != nil {
+                // A failed date parse keeps the old copy too: uncertainty must never prune it.
+                let acceptedAt = manifest.flatMap { ISO8601DateFormatter().date(from: $0.finishedAt) }
+                if acceptedAt.map({ now.timeIntervalSince($0) < 30 * 86_400 }) ?? true {
+                    beforeCleanup.insert(confirmation.baselineSnapshot)
+                    beforeCleanup.insert(backup.name)
+                }
+            }
+            switch manifest {
             case .some(let m) where m.complete: complete.append(backup.name)
             case .none: unverified.append(backup.name)
             default: break
@@ -127,7 +138,7 @@ enum RetentionManager {
         }
         // A snapshot whose applications another snapshot refers to keeps them for it.
         let referenced = backups.compactMap { AppCapture.referencedName(in: $0.url) }
-        return Set(names).union(referenced)
+        return Set(names).union(referenced).union(beforeCleanup)
     }
 
     static func validateDestination(_ destination: URL) throws {

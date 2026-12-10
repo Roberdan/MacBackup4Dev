@@ -1,16 +1,17 @@
 # Changelog
 
-## [Unreleased]
+## [4.7.0] - 2026-12-08
 
-### Fixed
-- Reusing an unchanged PostgreSQL dump is now safe with `track_counts = off` (no reuse) and with
-  lagging statistics (the WAL position is part of the fingerprint; a standby never reuses). A reused
-  dump (`reused: true` in the manifest) no longer counts as growth for the space limit.
-
-### Fixed
-- A scheduled backup could sit silent for hours before copying: the search for new folders ran
-  without a time limit and without switching off cloud downloads. It now has its own thread and a
-  120 s limit (the backup then runs with the saved settings), and each step before the copy is logged.
+### Added
+- **After a big intentional cleanup the backups become complete again.** A drop below 30% of the
+  files of the last complete backup keeps every backup "incomplete" (it looks like an emptied Mac).
+  `backup --accept-cleanup LAST_COMPLETE --expected-files COUNT --yes` accepts it once, for that
+  manual run only: the named backup must still be the last complete one, another drop below 70% of
+  the expected count is refused, every other check (copy, folders, git, databases, apps) still
+  applies, the manifest records it, and the pre-cleanup backup is kept for 30 days. No existing
+  backup is relabelled. `backup` now rejects unknown arguments.
+- The menu has a **Disco o NAS** tile to change the backup disk or NAS; it is disabled while a
+  backup, restore, cleanup, eject or move is running.
 
 ### Changed
 - **Smaller database copies.** SQLite copies are saved gzip-compressed (`<name>.gz`, manifest
@@ -21,6 +22,27 @@
   sequence values, hash of the schema-only dump) matches the previous complete snapshot's is
   hard-linked from it. The fingerprint is taken before the dump and stored in the manifest
   (`fingerprint`); any doubt means a fresh dump.
+
+### Fixed
+- **The menu app no longer freezes while macOS checks the backup disk** ("not responding" after
+  the Mac slept with the backup open). The check of the backup folder runs in the background and
+  the menu keeps what it knew until the disk answers again.
+- **A missed nightly backup is done as soon as possible.** If the Mac was asleep (or woke only for
+  a moment and the disk was not there), the menu app starts the backup once the disk is connected,
+  the Mac is on wall power and the last complete backup is older than the schedule plus 2 hours
+  (until now only a NAS was caught up this way; the next try was a day later).
+- **Files macOS kept only in iCloud no longer make the backup incomplete** (2026-12-09: 37,099
+  Documents files, plus git repositories and SQLite databases there). An unchanged one is linked
+  from its previous backup copy, which is the copy the rights-protection check reads, so nothing
+  is downloaded. A new or changed one is downloaded, then saved; if that fails it stays an error.
+  Git repositories whose HEAD/config/refs are cloud-only, and cloud-only SQLite databases, are
+  downloaded before being saved.
+- Reusing an unchanged PostgreSQL dump is now safe with `track_counts = off` (no reuse) and with
+  lagging statistics (the WAL position is part of the fingerprint; a standby never reuses). A reused
+  dump (`reused: true` in the manifest) no longer counts as growth for the space limit.
+- A scheduled backup could sit silent for hours before copying: the search for new folders ran
+  without a time limit and without switching off cloud downloads. It now has its own thread and a
+  120 s limit (the backup then runs with the saved settings), and each step before the copy is logged.
 
 ## [4.6.1] - 2026-12-01
 

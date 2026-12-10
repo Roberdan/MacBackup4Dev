@@ -304,6 +304,13 @@ final class RealRunTests {
                         evicted.sorted(), "evicted loose objects and packs are both found")
         try expectEqual(GitSafety.cloudOnlyObjects(repo, isCloudOnly: { $0 == objects + "/ab" }),
                         [objects + "/ab"], "a cloud-only folder is returned whole, not listed")
+        // 2026-12-09: HEAD and config evicted too, git said "not a git repository".
+        try safety.write("ref: refs/heads/main", to: repo.path + "/.git/HEAD")
+        try safety.write("[core]", to: repo.path + "/.git/config")
+        let metadata: Set = [repo.path + "/.git/HEAD", repo.path + "/.git/config", objects + "/ab/cdef01"]
+        try expectEqual(GitSafety.cloudOnlyMetadata(repo, isCloudOnly: { metadata.contains($0) }),
+                        [repo.path + "/.git/HEAD", repo.path + "/.git/config"].sorted(),
+                        "evicted HEAD and config are found; the object store is left to cloudOnlyObjects")
         try expect(GitSafety.isCloudDeadlock("fatal: mmap failed: Resource deadlock avoided"), "EDEADLK recognized")
         try expect(!GitSafety.isCloudDeadlock("fatal: bad object"), "another failure is not")
         try expect(GitSafety.download(objects + "/ab/cdef01"), "reading a local file succeeds and changes nothing")

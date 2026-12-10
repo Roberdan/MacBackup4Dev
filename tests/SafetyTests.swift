@@ -216,6 +216,114 @@ final class SafetyTests {
         try expect(!complete && reasons == ["x"], "a shrunk snapshot is never complete")
     }
 
+    func test_cleanupConfirmationIsExplicitAndBounded() throws {
+        let name = "2026-12-02_000005"
+        let valid = ["--accept-cleanup", name, "--expected-files", "100", "--yes"]
+        let parsed = try BackupOptions.parse(valid)
+        try expectEqual(parsed.cleanup, CleanupConfirmation(baselineSnapshot: name, expectedFiles: 100),
+                        "confirmation is scoped to an exact baseline and expected count")
+        let ordinary = try BackupOptions.parse([])
+        try expectNil(ordinary.cleanup, "ordinary runs never inherit a confirmation")
+        for arguments in [
+            Array(valid.dropLast()), valid + ["--scheduled"], ["--yes"],
+            ["--accept-cleanup", "../old", "--expected-files", "100", "--yes"],
+            ["--accept-cleanup", name, "--expected-files", "0", "--yes"],
+            ["--accept-cleanup", name, "--expected-files", "-1", "--yes"],
+            ["--accept-cleanup", name, "--expected-files", "999999999999999999999", "--yes"],
+            valid + ["--yes"], valid + ["--expected-files", "100"], ["--unknown"]
+        ] {
+            do {
+                _ = try BackupOptions.parse(arguments)
+                throw TestFailure.failed("invalid backup arguments accepted: \(arguments)")
+            } catch is TestFailure {
+                throw TestFailure.failed("invalid backup arguments accepted: \(arguments)")
+            } catch {
+                try expect(error.localizedDescription.contains("Usage:"), "invalid arguments fail explicitly")
+            }
+        }
+        let confirmation = CleanupConfirmation(baselineSnapshot: name, expectedFiles: 100)
+        try expect(!confirmation.accepts(processed: 0) && !confirmation.accepts(processed: 69),
+                   "confirmation never accepts an empty home or another large drop")
+        try expect(confirmation.accepts(processed: 70), "expected cleanup tolerates normal small changes")
+    }
+
+    func test_cleanupConfirmationOnlyAcceptsANewVerifiedBackup() throws {
+        let f = try AppTestFixture(); defer { f.cleanup() }
+        _ = try f.app()
+        for i in 0..<1_100 { try f.write("file \(i)", f.box.home + "/data/f\(i)") }
+        let first = try f.backup()
+        let original = try Data(contentsOf: SnapshotManifest.url(in: first.snapshot))
+        for i in 100..<1_100 { try FileManager.default.removeItem(atPath: f.box.home + "/data/f\(i)") }
+        let confirmation = CleanupConfirmation(baselineSnapshot: first.snapshot.lastPathComponent, expectedFiles: 101)
+        let refused = try f.backup()
+        try expect(!refused.manifest.complete && refused.manifest.shrinkWarning != nil,
+                   "intentional cleanup still needs explicit confirmation")
+        try f.write("changed", f.roots[0].url.appendingPathComponent("Shoji.app/Contents/new-resource").path)
+        let appFailure = try f.backup { options in
+            options.cleanupConfirmation = confirmation
+            options.applicationCopyOptions.verifySignature = { _ in
+                throw AppInventory.failure("signature rejected")
+            }
+        }
+        try expect(!appFailure.manifest.complete, "confirmation must not waive app failures")
+        try expect(appFailure.manifest.incompleteReasons.contains { $0.contains("signature rejected") },
+                   "the app error remains visible")
+        try f.write("locked", f.box.home + "/data/locked.txt")
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: f.box.home + "/data/locked.txt")
+        let copyFailure = try f.backup { $0.cleanupConfirmation = confirmation }
+        try expect(!copyFailure.manifest.complete && copyFailure.manifest.errorCount > 0,
+                   "confirmation must not waive ordinary copy errors")
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: f.box.home + "/data/locked.txt")
+        try FileManager.default.removeItem(atPath: f.box.home + "/data/locked.txt")
+        for i in 0..<50 { try FileManager.default.removeItem(atPath: f.box.home + "/data/f\(i)") }
+        let moreLoss = try f.backup { $0.cleanupConfirmation = confirmation }
+        try expect(!moreLoss.manifest.complete && moreLoss.manifest.shrinkWarning != nil,
+                   "a further drop after the reviewed cleanup is not accepted")
+        for i in 0..<50 { try f.write("file \(i)", f.box.home + "/data/f\(i)") }
+        let accepted = try f.backup { $0.cleanupConfirmation = confirmation }
+        try expect(accepted.manifest.complete, "a confirmed, otherwise verified backup becomes complete")
+        try expectEqual(accepted.manifest.filesProcessed, 101, "the fresh backup copies the actual remaining files")
+        try expectEqual(SnapshotManifest.read(from: accepted.snapshot)?.cleanupConfirmation, confirmation,
+                        "the manifest records why the smaller baseline is valid")
+        try expectEqual(try Data(contentsOf: SnapshotManifest.url(in: first.snapshot)), original,
+                        "confirmation never rewrites the original complete manifest")
+        let normal = try f.backup()
+        try expect(normal.manifest.complete, "the next ordinary backup uses the new complete baseline")
+        try expectNil(normal.manifest.cleanupConfirmation, "the acknowledgement is not inherited")
+        do {
+            _ = try f.backup { $0.cleanupConfirmation = confirmation }
+            throw TestFailure.failed("stale baseline confirmation accepted")
+        } catch is TestFailure {
+            throw TestFailure.failed("stale baseline confirmation accepted")
+        } catch {
+            try expect(error.localizedDescription.contains("Conferma"), "stale baseline fails explicitly")
+        }
+    }
+
+    func test_retentionKeepsThePreCleanupBackup() throws {
+        let box = try makeSandbox(); defer { cleanup(box) }
+        let dest = URL(fileURLWithPath: box.dest)
+        let old = "2026-11-01_000000"
+        let confirmed = "2026-12-01_000000"
+        for name in [old, confirmed, "2026-12-02_000000", "2026-12-03_000000", "2026-12-04_000000"] {
+            try makeSnapshot(dest, name, complete: true)
+        }
+        let accepted = dest.appendingPathComponent(confirmed)
+        var manifest = SnapshotManifest.read(from: accepted)!
+        manifest.finishedAt = "2026-12-01T01:00:00Z"
+        manifest.cleanupConfirmation = CleanupConfirmation(baselineSnapshot: old, expectedFiles: 100)
+        try manifest.write(to: accepted)
+        let backups = try RetentionManager.readBackups(at: dest)
+        let now = ISO8601DateFormatter().date(from: "2026-12-07T01:00:00Z")!
+        let keep = RetentionManager.protectedNames(backups, now: now)
+        try expect(keep.contains(old) && keep.contains(confirmed),
+                   "keep both the pre-cleanup snapshot and its protection record for 30 days")
+        let later = now.addingTimeInterval(31 * 86_400)
+        let expired = RetentionManager.protectedNames(backups, now: later)
+        try expect(!expired.contains(old) && !expired.contains(confirmed),
+                   "after the recovery window normal retention applies")
+    }
+
     // MARK: - Retention
 
     func makeSnapshot(_ dest: URL, _ name: String, complete: Bool?, shrink: String? = nil) throws {

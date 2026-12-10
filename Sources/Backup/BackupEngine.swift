@@ -24,6 +24,8 @@ struct BackupRunOptions {
     var applicationCaptureInterval: TimeInterval = AppCapture.captureInterval
     /// Items `AutomaticCoverage` added to the settings just before this run (`~/` form).
     var automaticallyIncluded: [String] = []
+    /// Explicit CLI confirmation, never saved as a preference or inherited by another run.
+    var cleanupConfirmation: CleanupConfirmation? = nil
 }
 
 /// Bounded hand-off between the scanner and the copy workers. Unlike a DispatchSemaphore it
@@ -183,6 +185,7 @@ enum BackupEngine {
         Log.info("Backup priorities: CPU=\(Task.currentPriority.rawValue), disk=\(IOPriority.backupPolicy(onBattery: onBattery, previous: previousIOPolicy)), workers=\(MAX_WORKERS)")
 
         let previousComplete = SnapshotCatalog.latestComplete(at: destURL)
+        try options.cleanupConfirmation?.validate(previous: previousComplete)
         // Without a verified snapshot yet (first 3.0 run), compare with the newest old one,
         // so a wiped Mac is recognised on day one too.
         let baselineFiles: Int64? = {
@@ -345,10 +348,12 @@ enum BackupEngine {
 
                     let destFile = inProgressURL.appendingPathComponent(file.relativePath).path
                     let prevFile = latestBackup.map { $0.appendingPathComponent(file.relativePath).path }
+                    let completeFile = previousComplete.map { $0.url.appendingPathComponent(file.relativePath).path }
 
                     group.addTask(priority: WORK_PRIORITY) {
                         (await BackupEngine.processFile(entry: file, destFile: destFile,
-                                                        prevFile: prevFile, protectionGuard: protectionGuard,
+                                                        prevFile: prevFile, completeFile: completeFile,
+                                                        protectionGuard: protectionGuard,
                                                         directories: directories), file)
                     }
                     inFlight += 1
@@ -507,9 +512,21 @@ enum BackupEngine {
         reportFinalization("Verifico e completo lo snapshot…")
         let traversalCount = counts.traversalErrors.count
         let copyErrors = errorList.count - traversalCount
-        let shrink = SnapshotManifest.shrinkWarning(processed: Int64(processedCount),
+        var shrink = SnapshotManifest.shrinkWarning(processed: Int64(processedCount),
                                                     previous: previousComplete?.manifest,
                                                     baselineFiles: baselineFiles)
+        var acceptedCleanup: CleanupConfirmation?
+        if shrink != nil, let confirmation = options.cleanupConfirmation {
+            if confirmation.accepts(processed: Int64(processedCount)) {
+                acceptedCleanup = confirmation
+                shrink = nil
+                Log.info("Intentional cleanup confirmed for this run: baseline \(confirmation.baselineSnapshot), "
+                    + "expected \(confirmation.expectedFiles), found \(processedCount)")
+            } else {
+                sourceReasons.append("Altri file sono scomparsi dopo la pulizia confermata "
+                    + "(\(processedCount) contro \(confirmation.expectedFiles) attesi): conferma non applicata.")
+            }
+        }
         // Deleted sources stay recorded, not errors. Empty backups, unreadable sources and
         // an unexpectedly large drop in file count still fail the completeness checks.
         if allPaths.isEmpty { sourceReasons.append("Nessuna delle cartelle da salvare esiste su questo Mac.") }
@@ -531,7 +548,8 @@ enum BackupEngine {
             errorCount: copyErrors, traversalErrorCount: traversalCount,
             git: gitRecords, databases: dbRecords, shrinkWarning: shrink,
             complete: complete, incompleteReasons: reasons, applications: applicationReport?.summary,
-            automaticallyIncluded: additions.isEmpty ? nil : additions)
+            automaticallyIncluded: additions.isEmpty ? nil : additions,
+            cleanupConfirmation: acceptedCleanup)
         try manifest.write(to: inProgressURL)
 
         let finalURL = destURL.appendingPathComponent(timestamp)
@@ -566,11 +584,13 @@ enum BackupEngine {
         // here depends on it, and the copy no longer waits for it. The disk priority is still lowered,
         // and the snapshot just made cannot hold a saved worktree: it is left alone.
         reportFinalization("Pulisco le vecchie copie di worktree…")
-        do {
-            _ = try WorktreePolicy.cleanupLocked(at: destURL, home: home, skipping: [finalURL.lastPathComponent],
-                                                 cancelled: { token.isCancelled })
-        } catch {
-            Log.warn("Worktree cleanup deferred; backup will continue: \(error.localizedDescription)")
+        if options.cleanupConfirmation == nil {
+            do {
+                _ = try WorktreePolicy.cleanupLocked(at: destURL, home: home, skipping: [finalURL.lastPathComponent],
+                                                     cancelled: { token.isCancelled })
+            } catch {
+                Log.warn("Worktree cleanup deferred; backup will continue: \(error.localizedDescription)")
+            }
         }
 
         if !errorList.isEmpty || !skipList.isEmpty {
