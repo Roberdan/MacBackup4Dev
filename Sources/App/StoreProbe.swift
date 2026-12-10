@@ -12,7 +12,7 @@ final class StoreProbe: @unchecked Sendable {
     private var pending = false
     private let check: @Sendable (String) -> Bool
 
-    init(check: @escaping @Sendable (String) -> Bool = StoreProbe.isDirectory) {
+    init(check: @escaping @Sendable (String) -> Bool = { StoreProbe.isDirectory($0) }) {
         self.check = check
     }
 
