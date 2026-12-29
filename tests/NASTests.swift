@@ -39,6 +39,7 @@ final class NASTests {
         var reachable = false
         NAS.boundary = NASBoundary(mounted: { calls.mounted }, reachable: { _, _ in reachable },
                                    mountSilently: { s, _ in calls.mounts += 1; calls.mounted = [(s, point)]; return point },
+                                   mountWithLogin: { _, _ in throw NAS.Failure.mountFailed("test", "no window in tests") },
                                    unmount: { _ in calls.unmounts += 1; calls.mounted = []; return true })
 
         do { try NAS.ensureMounted(share, expected: point); try fail("away from home must not mount") }
@@ -69,6 +70,90 @@ final class NASTests {
             try expectEqual(failure, .wrongMountPoint(point.path, elsewhere.path), "says where it went")
         }
         try expectEqual(calls.unmounts, 2, "the unexpected mount is undone")
+    }
+
+    /// Scar 2026-12-29: the configuration kept the Bonjour name (`UNAS-Pro._smb._tcp.local`)
+    /// while the mount table said `192.168.1.20`. The app did not recognise its own folder, NetFS
+    /// answered "File exists" and every backup failed with a message about the password.
+    func test_shareMountedByItsAddressIsStillTheShare() throws {
+        let box = try safety.makeSandbox(); defer { safety.cleanup(box) }
+        let original = NAS.boundary, originalAsk = NAS.mayAskForLogin
+        defer { NAS.boundary = original; NAS.mayAskForLogin = originalAsk; NAS.clearMountedByApp() }
+        let share = try unwrap(NetworkShare(url: "smb://roberto@UNAS-Pro._smb._tcp.local/MacBackup"), "saved address")
+        let byAddress = try unwrap(NetworkShare(mountedFrom: "//WORKGROUP;roberto@192.168.1.20/MacBackup"),
+                                   "mount table form")
+        let point = box.root.appendingPathComponent("Volumes/MacBackup")
+        final class Calls { var mounts = 0; var logins = 0; var unmounts = 0; var mounted: [(share: NetworkShare, mountPoint: URL)] = [] }
+        let calls = Calls()
+        NAS.boundary = NASBoundary(mounted: { calls.mounted }, reachable: { _, _ in true },
+                                   mountSilently: { _, _ in calls.mounts += 1; throw NAS.Failure.alreadyConnected("test") },
+                                   mountWithLogin: { _, _ in calls.logins += 1; throw NAS.Failure.loginCancelled("test") },
+                                   unmount: { _ in calls.unmounts += 1; return true })
+
+        calls.mounted = [(byAddress, point)]
+        try expect(!(try NAS.ensureMounted(share, expected: point)), "already connected by its address: nothing to do")
+        try expectEqual(calls.mounts, 0, "no new connection attempt")
+
+        // The marker written when the app connected it by the Bonjour name: since then the
+        // folder was connected again by its address (the Finder): it is the user's now.
+        NAS.markMountedByApp(share)
+        try expect(!NAS.mountedByApp(share, expected: point), "a folder connected again by another address is not the app's")
+        let config = storeConfig(share: share, folder: point)
+        NAS.release(config)
+        try expectEqual(calls.unmounts, 0, "never disconnected under the user")
+        NAS.markMountedByApp(byAddress)
+        try expect(NAS.mountedByApp(share, expected: point), "the app's own connection, recorded as the mount table shows it")
+
+        // Another folder at the expected place is not the share.
+        calls.mounted = [(NetworkShare(host: "192.168.1.20", share: "Altro", user: "roberto"), point)]
+        try expectNil(NAS.mountPoint(of: share, expected: point), "the folder name must match")
+        // Elsewhere the address must match too.
+        calls.mounted = [(byAddress, box.root.appendingPathComponent("Volumes/Other"))]
+        try expectNil(NAS.mountPoint(of: share, expected: point), "an address match is needed away from the expected place")
+
+        // macOS says "File exists" and the folder shows up by its address: found, not an error.
+        calls.mounted = []
+        NAS.boundary.mountSilently = { _, _ in calls.mounts += 1; calls.mounted = [(byAddress, point)]; throw NAS.Failure.alreadyConnected("x") }
+        try expect(!(try NAS.ensureMounted(share, expected: point)), "found after File exists")
+        calls.mounted = []
+        NAS.boundary.mountSilently = { _, _ in throw NAS.Failure.alreadyConnected("x") }
+        do { try NAS.ensureMounted(share, expected: point); try fail("File exists with nothing to find must fail") }
+        catch let failure as NAS.Failure { try expectEqual(failure, .alreadyConnected(share.label), "says it is connected elsewhere") }
+    }
+
+    /// He asked (2026-12-29): connecting the NAS asks for user name and password. A backup from the
+    /// menu app opens macOS's login window when the connection without a window fails; the
+    /// scheduled backup cannot, and says how to fix it instead of blaming a password.
+    func test_nasAsksForLoginOnlyWhereAWindowCanAppear() throws {
+        let box = try safety.makeSandbox(); defer { safety.cleanup(box) }
+        let original = NAS.boundary, originalAsk = NAS.mayAskForLogin
+        defer { NAS.boundary = original; NAS.mayAskForLogin = originalAsk; NAS.clearMountedByApp() }
+        let share = NetworkShare(host: "UNAS-Pro._smb._tcp.local", share: "MacBackup", user: "roberto")
+        let point = box.root.appendingPathComponent("Volumes/MacBackup")
+        final class Calls { var logins = 0; var mounted: [(share: NetworkShare, mountPoint: URL)] = [] }
+        let calls = Calls()
+        NAS.boundary = NASBoundary(mounted: { calls.mounted }, reachable: { _, _ in true },
+                                   mountSilently: { _, _ in throw NAS.Failure.mountFailed("x", "Authentication error, codice 80") },
+                                   mountWithLogin: { s, _ in calls.logins += 1; calls.mounted = [(s, point)]; return point },
+                                   unmount: { _ in true })
+
+        NAS.mayAskForLogin = false
+        do { try NAS.ensureMounted(share, expected: point); try fail("no window in the scheduled backup") }
+        catch let failure as NAS.Failure {
+            try expectEqual(failure, .loginNeeded(share.label, "Authentication error, codice 80"), "says a login is needed")
+            try expect(failure.localizedDescription.contains("menu"), "says where to type it: \(failure.localizedDescription)")
+        }
+        try expectEqual(calls.logins, 0, "no window outside the menu app")
+
+        NAS.mayAskForLogin = true
+        try expect(try NAS.ensureMounted(share, expected: point), "connected through the login window")
+        try expectEqual(calls.logins, 1, "asked once")
+        try expect(NAS.mountedByApp(share, expected: point), "the app's connection, released after the backup")
+
+        calls.mounted = []
+        NAS.boundary.mountWithLogin = { _, _ in throw NAS.Failure.loginCancelled(share.label) }
+        do { try NAS.ensureMounted(share, expected: point); try fail("a cancelled login must not pass") }
+        catch let failure as NAS.Failure { try expectEqual(failure, .loginCancelled(share.label), "cancelled is said plainly") }
     }
 
     func test_destinationCanBeChangedOnlyWhenNothingElseWrites() throws {

@@ -1,5 +1,21 @@
 # Changelog
 
+## [4.7.1] - 2026-12-29
+
+### Fixed
+- **Backups on a NAS failed with "File exists" and a message about the password.** The settings
+  keep the NAS's network name (`UNAS-Pro._smb._tcp.local`) while macOS lists the connected
+  folder by its address (`192.168.1.20`): the app did not recognise its own folder, tried to
+  connect it again and failed. The same folder name connected where the backups live is now the
+  NAS folder whatever the address; elsewhere the address must match too. The app no longer
+  disconnects a folder that was connected again another way (by the Finder or the NAS's app).
+
+### Changed
+- **Connecting the NAS asks for user name and password when needed.** When the connection without
+  a window fails, a backup started from the menu opens macOS's own login window (user name filled
+  in, "Remember in Keychain"); a scheduled backup cannot show it and says to start one from the
+  menu. Errors no longer blame the password when it is not the cause.
+
 ## [4.7.0] - 2026-12-08
 
 ### Added

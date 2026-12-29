@@ -368,6 +368,14 @@ let flags = copyfile_flags_t(UInt32(0x0F))
   current time). Restore/open-folder connect on demand (`withBackupConnected`), idle app mounts
   are released after 10 minutes. Network boundary: `NAS.boundary` (tests fake it; never touch
   the user's shares).
+  **Which mounted folder is the share (scar 2026-12-29, 4.7.1):** the config keeps the Bonjour
+  name, the mount table often shows the IP (`//domain;user@192.168.1.20/MacBackup`), so
+  `sameShare` alone missed it, NetFS said EEXIST and every backup failed. `NAS.entry(of:expected:in:)`
+  is the one rule: same folder name at the expected mount point (parent of `setup.container`)
+  whatever the host; elsewhere the host too. Pass `expected` everywhere (`expectedFolder`). The
+  `nas-mounted-by-app` marker holds the mount-table form; a remount by another address is the
+  user's and is never unmounted. A failed `NoUI` mount opens macOS's login window (`AllowUI`)
+  only in the menu app (`NAS.mayAskForLogin`); the scheduled CLI throws `loginNeeded`.
 - **Moving the backups (4.4):** `DestinationMove` copies the image with `rsync -a` into
   `<image>.copia-in-corso` (resumable), opens the copy and requires the same newest complete
   snapshot before renaming and switching; the old disk is never modified. It holds
