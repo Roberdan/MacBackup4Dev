@@ -4,8 +4,8 @@
 
 ### Fixed
 - **Backups on a NAS failed with "File exists" and a message about the password.** The settings
-  keep the NAS's network name (`UNAS-Pro-4._smb._tcp.local`) while macOS lists the connected
-  folder by its address (`10.10.10.116`): the app did not recognise its own folder, tried to
+  keep the NAS's network name (`UNAS-Pro._smb._tcp.local`) while macOS lists the connected
+  folder by its address (`192.168.1.20`): the app did not recognise its own folder, tried to
   connect it again and failed. The same folder name connected where the backups live is now the
   NAS folder whatever the address; elsewhere the address must match too. The app no longer
   disconnects a folder that was connected again another way (by the Finder or the NAS's app).

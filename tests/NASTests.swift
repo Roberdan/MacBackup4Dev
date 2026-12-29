@@ -72,17 +72,17 @@ final class NASTests {
         try expectEqual(calls.unmounts, 2, "the unexpected mount is undone")
     }
 
-    /// Scar 2026-12-29: the configuration kept the Bonjour name (`UNAS-Pro-4._smb._tcp.local`)
-    /// while the mount table said `10.10.10.116`. The app did not recognise its own folder, NetFS
+    /// Scar 2026-12-29: the configuration kept the Bonjour name (`UNAS-Pro._smb._tcp.local`)
+    /// while the mount table said `192.168.1.20`. The app did not recognise its own folder, NetFS
     /// answered "File exists" and every backup failed with a message about the password.
     func test_shareMountedByItsAddressIsStillTheShare() throws {
         let box = try safety.makeSandbox(); defer { safety.cleanup(box) }
         let original = NAS.boundary, originalAsk = NAS.mayAskForLogin
         defer { NAS.boundary = original; NAS.mayAskForLogin = originalAsk; NAS.clearMountedByApp() }
-        let share = try unwrap(NetworkShare(url: "smb://roberto@UNAS-Pro-4._smb._tcp.local/MacBackup_Ro"), "saved address")
-        let byAddress = try unwrap(NetworkShare(mountedFrom: "//unifidriveinternal;roberto@10.10.10.116/MacBackup_Ro"),
+        let share = try unwrap(NetworkShare(url: "smb://roberto@UNAS-Pro._smb._tcp.local/MacBackup"), "saved address")
+        let byAddress = try unwrap(NetworkShare(mountedFrom: "//WORKGROUP;roberto@192.168.1.20/MacBackup"),
                                    "mount table form")
-        let point = box.root.appendingPathComponent("Volumes/MacBackup_Ro")
+        let point = box.root.appendingPathComponent("Volumes/MacBackup")
         final class Calls { var mounts = 0; var logins = 0; var unmounts = 0; var mounted: [(share: NetworkShare, mountPoint: URL)] = [] }
         let calls = Calls()
         NAS.boundary = NASBoundary(mounted: { calls.mounted }, reachable: { _, _ in true },
@@ -105,7 +105,7 @@ final class NASTests {
         try expect(NAS.mountedByApp(share, expected: point), "the app's own connection, recorded as the mount table shows it")
 
         // Another folder at the expected place is not the share.
-        calls.mounted = [(NetworkShare(host: "10.10.10.116", share: "Altro", user: "roberto"), point)]
+        calls.mounted = [(NetworkShare(host: "192.168.1.20", share: "Altro", user: "roberto"), point)]
         try expectNil(NAS.mountPoint(of: share, expected: point), "the folder name must match")
         // Elsewhere the address must match too.
         calls.mounted = [(byAddress, box.root.appendingPathComponent("Volumes/Other"))]
@@ -128,8 +128,8 @@ final class NASTests {
         let box = try safety.makeSandbox(); defer { safety.cleanup(box) }
         let original = NAS.boundary, originalAsk = NAS.mayAskForLogin
         defer { NAS.boundary = original; NAS.mayAskForLogin = originalAsk; NAS.clearMountedByApp() }
-        let share = NetworkShare(host: "UNAS-Pro-4._smb._tcp.local", share: "MacBackup_Ro", user: "roberto")
-        let point = box.root.appendingPathComponent("Volumes/MacBackup_Ro")
+        let share = NetworkShare(host: "UNAS-Pro._smb._tcp.local", share: "MacBackup", user: "roberto")
+        let point = box.root.appendingPathComponent("Volumes/MacBackup")
         final class Calls { var logins = 0; var mounted: [(share: NetworkShare, mountPoint: URL)] = [] }
         let calls = Calls()
         NAS.boundary = NASBoundary(mounted: { calls.mounted }, reachable: { _, _ in true },

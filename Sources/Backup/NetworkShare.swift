@@ -168,8 +168,8 @@ enum NAS {
 
     /// The one rule saying which mounted SMB folder is the configured share (scar 2026-12-29):
     /// macOS records the address it really connected to, often the NAS's IP address, while the
-    /// configuration keeps the Bonjour name chosen in the window (`UNAS-Pro-4._smb._tcp.local`
-    /// against `10.10.10.116`). The same folder name mounted where the configuration expects it
+    /// configuration keeps the Bonjour name chosen in the window (`UNAS-Pro._smb._tcp.local`
+    /// against `192.168.1.20`). The same folder name mounted where the configuration expects it
     /// is the share whatever the address; elsewhere the address must match as well.
     static func entry(of share: NetworkShare, expected: URL?,
                       in mounted: [(share: NetworkShare, mountPoint: URL)]) -> (share: NetworkShare, mountPoint: URL)? {
