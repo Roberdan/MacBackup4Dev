@@ -9,6 +9,8 @@ import Network
 /// The password is never handled by the app: the first connection goes through macOS's own
 /// login window ("Ricorda nel Portachiavi"), and later connections without a window find it
 /// in the Keychain through macOS's network authentication agent. Nothing goes in arguments.
+/// When a connection without a window fails, a backup started from the menu app opens that
+/// login window again (`NAS.mayAskForLogin`); a scheduled backup cannot show one and says so.
 struct NetworkShare: Equatable, Hashable {
     let host: String
     let share: String
@@ -97,13 +99,17 @@ struct NASBoundary {
     /// Whether the NAS answers on the SMB port within the timeout.
     var reachable: (_ host: String, _ timeout: TimeInterval) -> Bool
     /// Mounts without any window; the password comes from the Keychain. Returns the mount point.
+    /// Throws `NAS.Failure.alreadyConnected` when macOS says the folder is already mounted.
     var mountSilently: (_ share: NetworkShare, _ timeout: TimeInterval) throws -> URL
+    /// Mounts through macOS's own login window (user name, password, "remember in Keychain").
+    var mountWithLogin: (_ share: NetworkShare, _ timeout: TimeInterval) throws -> URL
     var unmount: (_ mountPoint: URL) -> Bool
 
     static let system = NASBoundary(
         mounted: { NAS.systemMountedShares() },
         reachable: { NAS.systemReachable(host: $0, timeout: $1) },
-        mountSilently: { try NAS.systemMount($0, timeout: $1) },
+        mountSilently: { try NAS.systemMount($0, timeout: $1, login: false) },
+        mountWithLogin: { try NAS.systemMount($0, timeout: $1, login: true) },
         unmount: { Shell.run("/usr/sbin/diskutil", ["unmount", $0.path], timeout: 60).ok })
 }
 
@@ -111,13 +117,24 @@ enum NAS {
     enum Failure: LocalizedError, Equatable {
         case unreachable(String)
         case mountFailed(String, String)
+        /// The connection without a window failed and this process cannot show the login window.
+        case loginNeeded(String, String)
+        case loginCancelled(String)
+        /// macOS says the folder is mounted, but not where the configuration expects it.
+        case alreadyConnected(String)
         case wrongMountPoint(String, String)
         var errorDescription: String? {
             switch self {
             case .unreachable(let host):
                 return "NAS non raggiungibile (\(NetworkShare.displayHost(host))): riprovo quando torni sulla rete di casa"
             case .mountFailed(let label, let why):
-                return "Non riesco a collegare \(label) (\(why)). Se il NAS chiede la password, aprilo da «Disco di backup» e ricollegalo"
+                return "Non riesco a collegare \(label) (\(why))"
+            case .loginNeeded(let label, let why):
+                return "Non riesco a collegare \(label) senza chiedere nome utente e password (\(why)). Avvia un backup dal menu dell'app: macOS li chiede; scegli «Ricorda nel Portachiavi» per i backup notturni"
+            case .loginCancelled(let label):
+                return "Collegamento a \(label) annullato: nome utente e password non inseriti"
+            case .alreadyConnected(let label):
+                return "\(label) risulta già collegata, ma non dove la aspetto: scollegala dal Finder e riprovo"
             case .wrongMountPoint(let expected, let actual):
                 return "La cartella del NAS è collegata in \(actual) invece di \(expected): scollegala dal Finder e riprovo"
             }
@@ -130,6 +147,11 @@ enum NAS {
 
     static var boundary = NASBoundary.system
 
+    /// True in the menu app, where macOS's login window can appear; false in the scheduled CLI.
+    static var mayAskForLogin = false
+    /// Seconds the person has to type the NAS user name and password.
+    static let loginTimeout: TimeInterval = 300
+
     /// Seconds a mount may take; NetFS alone waits a minute for a NAS that does not answer.
     static let mountTimeout: TimeInterval = 45
     static let reachTimeout: TimeInterval = 3
@@ -139,23 +161,56 @@ enum NAS {
         boundary.mounted().first { $0.mountPoint.standardized.path == folder.standardized.path }?.share
     }
 
-    static func mountPoint(of share: NetworkShare) -> URL? {
-        boundary.mounted().first { $0.share.sameShare(as: share) }?.mountPoint
+    /// The folder holding the encrypted store: where the configured share must be mounted.
+    static func expectedFolder(_ config: Config) -> URL? {
+        config.encryption.setup.map { URL(fileURLWithPath: $0.container).deletingLastPathComponent() }
+    }
+
+    /// The one rule saying which mounted SMB folder is the configured share (scar 2026-12-29):
+    /// macOS records the address it really connected to, often the NAS's IP address, while the
+    /// configuration keeps the Bonjour name chosen in the window (`UNAS-Pro-4._smb._tcp.local`
+    /// against `10.10.10.116`). The same folder name mounted where the configuration expects it
+    /// is the share whatever the address; elsewhere the address must match as well.
+    static func entry(of share: NetworkShare, expected: URL?,
+                      in mounted: [(share: NetworkShare, mountPoint: URL)]) -> (share: NetworkShare, mountPoint: URL)? {
+        if let expected, let hit = mounted.first(where: {
+            $0.mountPoint.standardized.path == expected.standardized.path
+                && $0.share.share.caseInsensitiveCompare(share.share) == .orderedSame
+        }) { return hit }
+        return mounted.first { $0.share.sameShare(as: share) }
+    }
+
+    static func mountPoint(of share: NetworkShare, expected: URL? = nil) -> URL? {
+        entry(of: share, expected: expected, in: boundary.mounted())?.mountPoint
     }
 
     /// Makes sure the configured share is mounted where the configuration expects it.
     /// Returns true when this call mounted it (the caller then unmounts it when done).
+    /// Without a window first; then, in the menu app, through macOS's login window.
     @discardableResult
     static func ensureMounted(_ share: NetworkShare, expected: URL? = nil) throws -> Bool {
-        if let point = mountPoint(of: share) {
+        if let point = mountPoint(of: share, expected: expected) {
             try check(point, expected: expected)
             return false
         }
         guard boundary.reachable(share.host, reachTimeout) else { throw Failure.unreachable(share.host) }
-        let point = try boundary.mountSilently(share, mountTimeout)
+        let point: URL
+        do {
+            point = try boundary.mountSilently(share, mountTimeout)
+        } catch Failure.alreadyConnected {
+            // Mounted meanwhile, or by another address of the NAS: find it by the same rule.
+            if let found = mountPoint(of: share, expected: expected) { try check(found, expected: expected); return false }
+            throw Failure.alreadyConnected(share.label)
+        } catch let failure as Failure {
+            guard case .mountFailed(_, let why) = failure else { throw failure }
+            Log.warn("NAS: \(share.label) non collegata senza finestra (\(why))")
+            guard mayAskForLogin else { throw Failure.loginNeeded(share.label, why) }
+            Log.info("NAS: chiedo nome utente e password con la finestra di macOS")
+            point = try boundary.mountWithLogin(share, loginTimeout)
+        }
         Log.info("NAS: \(share.label) collegata in \(point.path)")
         do { try check(point, expected: expected) } catch { _ = boundary.unmount(point); throw error }
-        markMountedByApp(share)
+        markMountedByApp(NAS.share(at: point) ?? share)
         return true
     }
 
@@ -166,6 +221,8 @@ enum NAS {
 
     /// A share this app connected (for a backup, a restore or the "Disco di backup" window) is
     /// disconnected after the next backup; one the user connected in the Finder is left alone.
+    /// The marker holds the address as the mount table shows it: when the folder is later
+    /// mounted again by another address (the Finder, the NAS's own app), it is no longer ours.
     static var markerPath: String { EncryptedStore.stateDirectory + "/nas-mounted-by-app" }
 
     static func markMountedByApp(_ share: NetworkShare?) {
@@ -175,17 +232,19 @@ enum NAS {
         try? share.url.write(toFile: markerPath, atomically: true, encoding: .utf8)
     }
 
-    static func mountedByApp(_ share: NetworkShare) -> Bool {
+    static func mountedByApp(_ share: NetworkShare, expected: URL? = nil) -> Bool {
         guard let text = try? String(contentsOfFile: markerPath, encoding: .utf8),
-              let marked = NetworkShare(url: text.trimmingCharacters(in: .whitespacesAndNewlines)) else { return false }
-        return marked.sameShare(as: share)
+              let marked = NetworkShare(url: text.trimmingCharacters(in: .whitespacesAndNewlines)),
+              let current = entry(of: share, expected: expected, in: boundary.mounted())?.share else { return false }
+        return marked.host.caseInsensitiveCompare(current.host) == .orderedSame
+            && marked.share.caseInsensitiveCompare(current.share) == .orderedSame
     }
 
     static func clearMountedByApp() { try? FileManager.default.removeItem(atPath: markerPath) }
 
     @discardableResult
-    static func unmount(_ share: NetworkShare) -> Bool {
-        guard let point = mountPoint(of: share) else { return true }
+    static func unmount(_ share: NetworkShare, expected: URL? = nil) -> Bool {
+        guard let point = mountPoint(of: share, expected: expected) else { return true }
         if boundary.unmount(point) { Log.info("NAS: \(share.label) scollegata"); return true }
         Log.warn("NAS: \(share.label) non scollegata (in uso?)")
         return false
@@ -194,8 +253,8 @@ enum NAS {
     /// Closes the store and disconnects the share when this app connected it.
     static func release(_ config: Config) {
         guard let setup = config.encryption.setup, let share = config.encryption.networkShare,
-              mountedByApp(share) else { return }
-        if EncryptedStore.close(setup), unmount(share) { clearMountedByApp() }
+              mountedByApp(share, expected: expectedFolder(config)) else { return }
+        if EncryptedStore.close(setup), unmount(share, expected: expectedFolder(config)) { clearMountedByApp() }
     }
 
     // MARK: - System implementation
@@ -244,14 +303,16 @@ enum NAS {
         return box.ok
     }
 
-    static func systemMount(_ share: NetworkShare, timeout: TimeInterval) throws -> URL {
+    /// `login: false` never shows a window (the password must be in the Keychain); `login: true`
+    /// lets macOS ask for user name and password, the user name already filled in.
+    static func systemMount(_ share: NetworkShare, timeout: TimeInterval, login: Bool) throws -> URL {
         guard let url = URL(string: share.url) else { throw Failure.mountFailed(share.label, "indirizzo non valido") }
         final class Box: @unchecked Sendable { var status: Int32 = ETIMEDOUT; var points: [String] = [] }
         let box = Box()
         let done = DispatchSemaphore(value: 0)
         DispatchQueue.global(qos: .utility).async {
             let open = NSMutableDictionary()
-            open["UIOption"] = "NoUI"
+            open["UIOption"] = login ? "AllowUI" : "NoUI"
             let mount = NSMutableDictionary()
             mount["SoftMount"] = true
             var points: Unmanaged<CFArray>?
@@ -262,14 +323,16 @@ enum NAS {
             done.signal()
         }
         guard done.wait(timeout: .now() + timeout) == .success else {
-            throw Failure.mountFailed(share.label, "il NAS non risponde")
+            throw Failure.mountFailed(share.label, login ? "nessuna risposta dalla finestra di accesso" : "il NAS non risponde")
         }
-        // Already mounted by the Finder: NetFS answers EEXIST and the mount table has it.
-        if box.status == EEXIST, let point = systemMountedShares().first(where: { $0.share.sameShare(as: share) })?.mountPoint {
-            return point
+        // Already mounted (the Finder, another address of the NAS): `ensureMounted` finds it.
+        if box.status == EEXIST { throw Failure.alreadyConnected(share.label) }
+        if login, box.status == ECANCELED || box.status == -128 /* userCanceledErr */ {
+            throw Failure.loginCancelled(share.label)
         }
         guard box.status == 0, let first = box.points.first else {
-            throw Failure.mountFailed(share.label, String(cString: strerror(box.status)))
+            let text = box.status > 0 ? String(cString: strerror(box.status)) : "errore \(box.status)"
+            throw Failure.mountFailed(share.label, "\(text), codice \(box.status)")
         }
         return URL(fileURLWithPath: first)
     }

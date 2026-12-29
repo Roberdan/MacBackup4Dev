@@ -143,6 +143,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         announceNewInstance()
         // Installed by a 3.x updater under the old name: rename and relaunch.
         if AutoUpdater.relocateFromLegacyName() { return }
+        // Here macOS's NAS login window can appear; the scheduled CLI never asks.
+        NAS.mayAskForLogin = true
 
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         iconManager = IconManager(statusItem: statusItem)
@@ -1161,7 +1163,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     /// A NAS the app connected for a restore is closed and disconnected once nothing uses it:
     /// a store left open on a share that disappears (the Mac leaves home) can be damaged.
     private func releaseIdleNAS() {
-        guard let config, let share = config.encryption.networkShare, NAS.mountedByApp(share),
+        guard let config, let share = config.encryption.networkShare, NAS.mountedByApp(share, expected: NAS.expectedFolder(config)),
               !nasConnecting, !isDiskBusy, Date().timeIntervalSince(lastNASUse) > 600,
               restoreCenterWC?.window?.isVisible != true, destinationWC?.window?.isVisible != true else { return }
         lastNASUse = Date()
