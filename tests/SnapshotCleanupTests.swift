@@ -106,7 +106,8 @@ final class SnapshotCleanupTests {
         let root = try fixture([])
         defer { try? fm.removeItem(at: root) }
         let marker = root.appendingPathComponent("rustymacbackup.lock")
-        try "\(ProcessInfo.processInfo.processIdentifier)\nlegacy".write(to: marker, atomically: true, encoding: .utf8)
+        // Another live process (the parent) holds it: our own PID is a leftover since 4.7.2.
+        try "\(getppid())\nlegacy".write(to: marker, atomically: true, encoding: .utf8)
         try expectFailure { _ = try SnapshotCleanup(at: root, age: .oneYear) }
         try fm.removeItem(at: marker)
         try expectFailure { _ = try SnapshotCleanup(at: root.appendingPathComponent("missing"), age: .oneYear) }

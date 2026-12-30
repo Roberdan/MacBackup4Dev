@@ -132,9 +132,8 @@ enum DiskEjection {
         guard let store else { return true }
         let lock = store.destination + "/rustymacbackup.lock"
         guard FileManager.default.fileExists(atPath: lock) else { return false }
-        guard let text = try? String(contentsOfFile: lock, encoding: .utf8),
-              let pid = Int32(text.split(separator: "\n").first?.trimmingCharacters(in: .whitespaces) ?? "") else { return true }
-        return kill(pid, 0) == 0 || errno == EPERM
+        guard let text = try? String(contentsOfFile: lock, encoding: .utf8) else { return true }
+        return BackupLockFile.holderIsLive(text)
     }
 
     /// The process macOS names when it refuses an unmount, from diskutil's

@@ -173,8 +173,8 @@ enum BackupEngine {
         let operationLock = try DestinationLock(at: destURL)
         defer { withExtendedLifetime(operationLock) {} }
         let lockPath = destURL.appendingPathComponent("rustymacbackup.lock").path
-        try acquireLock(at: lockPath)
-        defer { try? FileManager.default.removeItem(atPath: lockPath) }
+        let lockSession = try acquireLock(at: lockPath)
+        defer { releaseLock(at: lockPath, session: lockSession) }
 
         let onBattery = IOPriority.isOnBattery()
         let previousIOPolicy = try IOPriority.beginBackup(onBattery: onBattery)

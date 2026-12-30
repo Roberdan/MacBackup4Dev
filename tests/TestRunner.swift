@@ -291,6 +291,7 @@ struct TestRunner {
             ("NAS.connectOnlyWhenReachable", nas.test_nasIsConnectedOnlyWhenItAnswers),
             ("NAS.sameShareByAddress", nas.test_shareMountedByItsAddressIsStillTheShare),
             ("NAS.asksForLoginInTheApp", nas.test_nasAsksForLoginOnlyWhereAWindowCanAppear),
+            ("NAS.ownLeftoverLock", nas.test_ownLeftoverLockDoesNotBlockTheNextBackup),
             ("NAS.changeDestinationGate", nas.test_destinationCanBeChangedOnlyWhenNothingElseWrites),
             ("NAS.configKeepsShare", nas.test_configKeepsTheShare),
             ("NAS.summaryWithoutNAS", nas.test_summaryWithoutTheNASStillAges),

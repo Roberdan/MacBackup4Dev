@@ -156,6 +156,26 @@ final class NASTests {
         catch let failure as NAS.Failure { try expectEqual(failure, .loginCancelled(share.label), "cancelled is said plainly") }
     }
 
+    /// Scar 2026-12-30: a backup in the menu app failed while the NAS was gone and could not
+    /// delete its marker; once the store came back, the marker named the live app and every
+    /// backup for a day stopped at "C'è già un backup in corso".
+    func test_ownLeftoverLockDoesNotBlockTheNextBackup() throws {
+        let box = try safety.makeSandbox(); defer { safety.cleanup(box) }
+        let me = ProcessInfo.processInfo.processIdentifier
+        let path = box.root.appendingPathComponent("rustymacbackup.lock").path
+        try "\(me)\n2026-12-29T20:24:04Z\nOLD-SESSION".write(toFile: path, atomically: true, encoding: .utf8)
+        try expect(!BackupLockFile.holderIsLive(atPath: path), "a run of this process that ended is not live")
+        let session = try BackupEngine.acquireLock(at: path)
+        try expect(BackupLockFile.holderIsLive(atPath: path), "the run going on now is live")
+        do { try BackupEngine.acquireLock(at: path); try fail("a second run must wait") }
+        catch BackupError.lockExists {}
+        BackupEngine.releaseLock(at: path, session: session)
+        try expect(!FileManager.default.fileExists(atPath: path), "released")
+        try expect(BackupLockFile.holderIsLive("\(me + 1)\nx\ny", processAlive: { _ in true }), "another live process holds it")
+        try expect(!BackupLockFile.holderIsLive("\(me + 1)\nx\ny", processAlive: { _ in false }), "a dead process does not")
+        try expect(!BackupLockFile.holderIsLive("\(me)"), "an old marker with only our PID is stale")
+    }
+
     func test_destinationCanBeChangedOnlyWhenNothingElseWrites() throws {
         let box = try safety.makeSandbox(); defer { safety.cleanup(box) }
         let state = AppUIState()

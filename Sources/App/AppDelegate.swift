@@ -1091,9 +1091,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         }
         // Never pull the disk from under a backup, also one the schedule started on its own.
         let lockPath = config.destination.path + "/rustymacbackup.lock"
-        if let content = try? String(contentsOfFile: lockPath, encoding: .utf8),
-           let pid = Int32(content.split(separator: "\n").first.map(String.init) ?? ""),
-           kill(pid, 0) == 0 {
+        if BackupLockFile.holderIsLive(atPath: lockPath) {
             blocked("C'è un backup in corso su \(volumeName). Interrompilo o aspetta che finisca.")
             return
         }
@@ -1470,9 +1468,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             || destinationModel?.busy == true || DestinationMove.isMoving
         if !activity.isBusy, let config {
             let lockPath = config.destination.path + "/rustymacbackup.lock"
-            if let content = try? String(contentsOfFile: lockPath, encoding: .utf8),
-               let pid = Int32(content.split(separator: "\n").first.map(String.init) ?? "") {
-                activity.lockHolderAlive = kill(pid, 0) == 0
+            if FileManager.default.fileExists(atPath: lockPath) {
+                activity.lockHolderAlive = BackupLockFile.holderIsLive(atPath: lockPath)
             }
         }
         return activity.isBusy
