@@ -43,13 +43,8 @@ class StatusManager {
             if status.state == "running" {
                 let lockPath = config.destination.path + "/rustymacbackup.lock"
                 let lockAlive: Bool = {
-                    // F-01: lock file now contains "PID\nTIMESTAMP\nUUID" — read first line only
-                    guard let content = try? String(contentsOfFile: lockPath, encoding: .utf8),
-                          let firstLine = content.split(separator: "\n").first.map(String.init),
-                          let pid = pid_t(firstLine.trimmingCharacters(in: .whitespaces)) else {
-                        return false
-                    }
-                    return kill(pid, 0) == 0
+                    // F-01: lock file now contains "PID\nTIMESTAMP\nUUID"
+                    return BackupLockFile.holderIsLive(atPath: lockPath)
                 }()
                 if lockAlive {
                     // Keep .stopping/.restoring if already set by AppDelegate — don't override

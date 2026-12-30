@@ -143,6 +143,9 @@ let flags = copyfile_flags_t(UInt32(0x0F))
   Never recreate a schedule removed by the user.
 - **Config**: `~/.config/macbackup4dev/config.toml` (3.x paths are links to these, see `AppIdentity`)
 - **Lock file**: `<destination>/rustymacbackup.lock` (PID-based, stale detection via `kill(pid, 0)`).
+  Every reader asks `BackupLockFile.holderIsLive` (scar 2026-12-30, 4.7.2): the menu app runs
+  backups in-process, so a marker it could not delete (NAS gone mid-run) named the live app and
+  blocked every backup for a day. Own PID = live only while its session is registered here.
   "Interrompi" sends SIGTERM to that PID when the backup runs in its own process (scheduled);
   the CLI turns SIGTERM into `BackupEngine.stop()` (`CLIHandler.stopOnSIGTERM`).
 - **Recovery copy:** the installed app copies itself, unencrypted, to the top of the physical

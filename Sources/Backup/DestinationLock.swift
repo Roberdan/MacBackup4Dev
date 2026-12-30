@@ -21,11 +21,7 @@ final class DestinationLock {
         do {
             if FileManager.default.fileExists(atPath: marker.path) {
                 let content = try String(contentsOf: marker, encoding: .utf8)
-                if let first = content.split(separator: "\n").first,
-                   let pid = Int32(first), pid > 0,
-                   kill(pid, 0) == 0 || errno == EPERM {
-                    throw BackupError.lockExists
-                }
+                if BackupLockFile.holderIsLive(content) { throw BackupError.lockExists }
             }
         } catch {
             close(fd)

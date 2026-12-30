@@ -1,5 +1,14 @@
 # Changelog
 
+## [4.7.2] - 2026-12-30
+
+### Fixed
+- **Backups stopped for a day at "C'è già un backup in corso" with nothing running.** A backup
+  started from the menu failed while the NAS was away and could not delete its "backup running"
+  marker; when the backup disk came back, the marker named the menu app itself, still running,
+  so every later backup thought one was in progress. A marker written by this app counts only
+  while that very backup is still going.
+
 ## [4.7.1] - 2026-12-29
 
 ### Fixed

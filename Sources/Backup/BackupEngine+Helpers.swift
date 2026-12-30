@@ -93,22 +93,64 @@ extension BackupEngine {
     }
 
     // F-01: Lock file format: "PID\nTIMESTAMP\nSESSION_UUID" — richer stale detection.
-    static func acquireLock(at path: String) throws {
+    /// Returns the session written, to pass to `releaseLock`.
+    @discardableResult
+    static func acquireLock(at path: String) throws -> String {
         let fm = FileManager.default
         if fm.fileExists(atPath: path) {
-            if let content = try? String(contentsOfFile: path, encoding: .utf8) {
-                let first = content.split(separator: "\n").first.map(String.init) ?? content
-                if let pid = Int32(first.trimmingCharacters(in: .whitespaces)),
-                   Darwin.kill(pid, 0) == 0 {
-                    throw BackupError.lockExists
-                }
+            if let content = try? String(contentsOfFile: path, encoding: .utf8),
+               BackupLockFile.holderIsLive(content) {
+                throw BackupError.lockExists
             }
             try? fm.removeItem(atPath: path)
         }
+        let session = UUID().uuidString
         let pid = ProcessInfo.processInfo.processIdentifier
-        let content = "\(pid)\n\(ISO8601DateFormatter().string(from: Date()))\n\(UUID().uuidString)"
-        try content.write(toFile: path, atomically: true, encoding: .utf8)
+        let content = "\(pid)\n\(ISO8601DateFormatter().string(from: Date()))\n\(session)"
+        BackupLockFile.begin(session)
+        do { try content.write(toFile: path, atomically: true, encoding: .utf8) }
+        catch { BackupLockFile.end(session); throw error }
+        return session
     }
+
+    static func releaseLock(at path: String, session: String) {
+        BackupLockFile.end(session)
+        try? FileManager.default.removeItem(atPath: path)
+    }
+}
+
+/// Who holds `rustymacbackup.lock` (scar 2026-12-30): the menu app runs backups in its own
+/// process, so the marker holds the app's PID. A run that failed while the NAS was gone could
+/// not delete it; when the store came back the marker named the live app and every later
+/// backup stopped at "C'è già un backup in corso" for a day. A marker with this process's PID is
+/// live only while the run that wrote it (its session) is still going here.
+enum BackupLockFile {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var sessions: Set<String> = []
+
+    static func begin(_ session: String) { lock.lock(); sessions.insert(session); lock.unlock() }
+    static func end(_ session: String) { lock.lock(); sessions.remove(session); lock.unlock() }
+
+    /// True when the marker's process still runs that backup. Unreadable markers count as live.
+    static func holderIsLive(_ content: String, ownPID: Int32 = ProcessInfo.processInfo.processIdentifier,
+                             processAlive: (Int32) -> Bool = { Darwin.kill($0, 0) == 0 || errno == EPERM }) -> Bool {
+        let lines = content.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
+        guard let first = lines.first, let pid = Int32(first), pid > 0 else { return false }
+        if pid == ownPID {
+            guard lines.count >= 3 else { return false }
+            lock.lock(); defer { lock.unlock() }
+            return sessions.contains(lines[2])
+        }
+        return processAlive(pid)
+    }
+
+    static func holderIsLive(atPath path: String) -> Bool {
+        guard let content = try? String(contentsOfFile: path, encoding: .utf8) else { return false }
+        return holderIsLive(content)
+    }
+}
+
+extension BackupEngine {
 
     // F-06: Delegate to ErrorReporter — semantic keys (permission_denied, not_found, etc.)
     // Removed duplicate categorizeErrors() that used Swift type names as keys.
