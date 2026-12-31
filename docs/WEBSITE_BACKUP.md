@@ -209,10 +209,18 @@ website export [NAME] [--page PATH | --section PATH | --all] [--snapshot S] --to
 `--scheduled` skips on battery (like scheduled backups). Weekly by default, own LaunchAgent label
 (`ScheduleManager` is tied to one label: add a second, parameterised registration, do not reuse it).
 
-UI (Italian, small, consistent with the app): a "Siti web" section with add site, last complete
-copy, pages and files saved, warnings, "Esegui ora", "Sospendi", schedule, "Esporta per
-ricostruire". Always two states: "Contenuti pubblici" and "Impostazioni del pannello". UI work
-follows the `apple-designer` skill and the popover rules in CLAUDE.md (check with `measure-menu`).
+UI (Italian, small, consistent with the app): a "Siti web" tile in the menu opens a window that lists **one or
+more sites**. Each row is one site, with its own:
+- state, always two: "Contenuti pubblici" (last complete copy, pages and files, warnings, whether the Mac backup
+  saves it, copy running / paused / waiting / refused for a page drop) and "Impostazioni del pannello" ("Non
+  importate" until stage 7; never "complete");
+- frequency: settimanale, giornaliera, spenta;
+- actions: "Esegui ora", "Sospendi" / "Riprendi", "Esporta per ricostruire" (stage 8), "Rimuovi" (keeps the copy unless
+  the user ticks the option to delete it and confirms), "Accetta…" after a page drop.
+
+"Aggiungi sito" asks for an address and an optional name, and contacts nobody. The state of the Mac backup never
+changes because of a site: one that needs the user is one small line in the menu. UI work follows the
+`apple-designer` skill and the popover rules in CLAUDE.md (check with `measure-menu` and `render-websites`).
 
 Config: the hand-written TOML parser has no `[[tables]]`. One section per site:
 
@@ -382,3 +390,23 @@ No merge, tag or release without Roberto's explicit OK.
 - To check at the first live run: size of the pictures (PNG, two per page: they may weigh more than the site, and are not
   in the 5 GB limit of the crawl), time per page, and pages whose content is inside an element that scrolls by itself (only
   the first screen is drawn).
+
+## Implementation notes (stage 6)
+
+- `WebsitesView` (window), `WebsitesModel` (actions), `WebsiteOverview` (state of a site from its files, and the catch-up
+  rule), `WebsiteProcess` (own process, power assertion). The window changes the settings through `WebsiteCommand`, so app
+  and CLI have the same rules. Files are read off the main thread, and only when they changed.
+- A copy started by the app is `website backup NAME` in its own process. Measured on macOS 27: a child started with
+  `Process` goes on when the app quits, so "Esci" does not stop it. The app finds it again through the site's `.lock`,
+  which now holds the process number.
+- An app update waits for the end of a copy: it runs from the bundle that would be replaced. The Mac backup never waits.
+- "Sospendi" leaves `.paused-by-user` beside the trees: the catch-up respects it, the next run (also the scheduled one)
+  forgets it. If launchd is copying all the sites, "Sospendi" ends that whole run.
+- Catch-up: job on, wall power, Mac idle, no site being copied, last whole crawl older than the interval plus 2 hours. One
+  start every 30 minutes, and 6 hours before the same site again. Never for a first copy, a page drop or a suspended copy.
+- The frequency is per site, the job is one. A change during a scheduled copy is saved at once and reaches the job when the
+  copy ends. A site added from the CLI does not switch the job on: the window says so and offers "Attiva".
+- The registration of the job is refreshed once per launch of the app, with what the settings ask at that moment.
+- The power assertion is held on battery too, when the user starts a copy by hand. It does not prevent sleep with the lid closed.
+- `progress.crawl.pause` keeps the reason of the last stop, for the window.
+- To check in the installed app: the click on "Esegui ora" up to the end of a real copy, notifications included.
