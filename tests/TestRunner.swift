@@ -74,6 +74,7 @@ struct TestRunner {
         let encryption = EncryptionTests()
         let nas = NASTests()
         let website = WebsiteArchiveTests()
+        let crawler = WebsiteCrawlerTests()
         let homeRewrite = HomeRewriteTests()
         let optimization = BackupOptimizationTests()
         let ejection = EjectionTests()
@@ -396,6 +397,24 @@ struct TestRunner {
             ("Website.damagedFile", website.test_damagedFilesAreReportedAndNotCarried),
             ("Website.neverExcluded", website.test_noArchivePathIsExcluded),
             ("Website.engineHardLinks", website.test_macBackupHardLinksUnchangedFiles),
+            ("Website.publicAddresses", crawler.test_onlyPublicAddressesAreAllowed),
+            ("Website.robotsRules", crawler.test_robotsRules),
+            ("Website.waitingTimes", crawler.test_waitingTimes),
+            ("Website.htmlDiscovery", crawler.test_htmlDiscovery),
+            ("Website.fetcherRefusals", crawler.test_fetcherRefusesBeforeAsking),
+            ("Website.fetcherLimits", crawler.test_fetcherLimits),
+            ("Website.wholeSite", crawler.test_wholeSite),
+            ("Website.unchangedSite", crawler.test_unchangedSiteRewritesNothing),
+            ("Website.pace", crawler.test_paceIsRespected),
+            ("Website.tooManyRequests", crawler.test_tooManyRequests),
+            ("Website.interruptedCrawl", crawler.test_interruptedCrawlGoesOn),
+            ("Website.unreachableSite", crawler.test_unreachableSite),
+            ("Website.nothingSaved", crawler.test_nothingSavedStartsOver),
+            ("Website.onlyAPath", crawler.test_onlyAPath),
+            ("Website.limits", crawler.test_pageAndSizeLimits),
+            ("Website.unlinkedPages", crawler.test_pagesNoLongerLinkedAreAsked),
+            ("Website.acceptDrop", crawler.test_refusedCopyCanBeAccepted),
+            ("Website.adapter", crawler.test_adapterHooks),
             ("TreeSelection.protectionToggle", tree.test_protectionToggleIsIndependentAndConfirmed),
             ("TreeSelection.addCustomPathRejectsForbidden", tree.test_addCustomPathRejectsForbiddenPaths),
             ("BackupEngine.naming", backup.test_snapshotNaming),
