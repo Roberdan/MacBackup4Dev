@@ -315,3 +315,28 @@ No merge, tag or release without Roberto's explicit OK.
   unchanged site is downloaded whole at each crawl, though nothing is rewritten.
 - To check before stage 3: whether the target's robots.txt disallows `?format=json`. If it does, the
   crawler refuses those requests, as rule 4 demands, and the JSON of the adapter is not available.
+
+## Implementation notes (stage 3)
+
+- The markup and JSON names the Squarespace adapter knows come from general knowledge of the platform and
+  are tested only on invented pages: **the first 10-page live run must confirm them**, the volatile fields above all
+  (crawl the same pages twice: only `manifest.json` may change).
+- `robots = "respect" | "owner-override"` in `[website.<name>]`. The override waives only `Disallow`, only for the
+  site's host and its `www` twin. `manifest.robots` holds the policy and how many requests it let through; the
+  report says it too. With `respect` and `?format=json` disallowed, the data come from the HTML (the page carries part
+  of them in a script); the rest is in `unknown[]` with reason `robots`, and it is not a failure.
+- Conditional requests: ETag and Last-Modified are in `manifest.known` (in the progress file during a crawl), **not in
+  `index.json`**: a server may change them with the content unchanged, and only the manifest may change at every crawl.
+  A version is sent only when the local file still matches its hash. robots.txt is always read whole.
+- `unknown[]` holds `{field, reason}`: `robots`, `not-public`, `missing`, `unavailable`, `unreadable`, `needs-javascript`.
+- The page is a flat tree in `WebsiteHTML` (no recursion, bounded searches): nested or broken pages cannot stop a crawl.
+- Images: `format=original`, then `2500w`, then the bare address; all sizes of one image are one download and every
+  address in `page.json` leads to that file. `resolution.isConfirmed` needs the original *and* a width not below the
+  declared one (`data-image-dimensions`, else the widest `srcset`). Sizes are read by hand from the first bytes.
+- Not requested on Squarespace: lists by `tag`, `category`, `author`, `month`, `view`, and `format=rss`. They repeat items
+  already saved, and with the override they would be thousands of requests. `?offset=` pages are read.
+- Files of `site/` are rebuilt from the saved pages at the end of each crawl, carried ones included. Translations are only
+  those declared with `hreflang`. `parent` is the declared collection, else the nearest saved page above in the address.
+- `site/styles/` stays empty: style sheets are ordinary assets, listed in `site/code.json`.
+- Not done: videos hosted by Squarespace (served in pieces by a script); their data are kept in the block settings
+  when the page publishes them.
