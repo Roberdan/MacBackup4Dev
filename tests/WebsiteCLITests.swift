@@ -12,6 +12,8 @@ final class WebsiteCLITests {
         var gate = WebsiteSwapGate(backupIsRunning: { false }, wait: { _ in })
         var launchctl: ScheduleManager.LaunchctlRunner = { _ in (0, "", "") }
         var notes: [String] = []
+        /// Reasons not to sleep, now.
+        var awake: [String] = []
 
         init(_ bench: WebsiteCrawlerTests.Bench, sites: [WebsiteConfig]) throws {
             self.bench = bench
@@ -30,6 +32,7 @@ final class WebsiteCLITests {
             command.environment = .init(boundary: bench.boundary, gate: gate, isCancelled: { [unowned self] in isStopped() }, version: "9.9")
             command.power = { [unowned self] in power }
             command.agent.launchctl = { [unowned self] in launchctl($0) }
+            command.keepAwake = { [unowned self] reason in awake.append(reason); return { [unowned self] in awake.removeAll { $0 == reason } } }
             command.say = { lines.append($0) }
             command.notify = { [unowned self] in notes.append("\($0): \($1)") }
             do { try command.run(arguments) } catch { return ((lines + [error.localizedDescription]).joined(separator: "\n"), error) }
@@ -43,6 +46,7 @@ final class WebsiteCLITests {
             return text
         }
 
+        @discardableResult
         func refusal(_ arguments: String...) throws -> String {
             let (text, error) = attempt(arguments)
             try expect(error != nil, "accepted: \(arguments)")
@@ -115,9 +119,11 @@ final class WebsiteCLITests {
             desk.gate.backupIsRunning = { false }
             let lock = try desk.archive.lock()
             try expect(try desk.archive.isInUse, "a crawl is seen")
+            try expectEqual(try desk.archive.owner, getpid(), "and who runs it")
             try expectText(try desk.refusal("remove", "demo", "--delete-archive", "--yes"), "già in corso")
             close(lock)
             try expect(try !desk.archive.isInUse, "and its end too")
+            try expect(try desk.archive.owner == nil, "an old number is never used")
             try expect(FileManager.default.fileExists(atPath: folder + "/current/manifest.json"), "still there")
 
             try desk.run("remove", "demo")
@@ -215,6 +221,22 @@ final class WebsiteCLITests {
         }
     }
 
+    func test_theMacStaysAwakeDuringACopy() throws {
+        try withDesk { desk in
+            desk.bench.smallSite(1)
+            var during: [String] = []
+            desk.bench.server.on("example.com/1") { _ in during = desk.awake; return .html("<title>1</title>") }
+            try desk.run("backup", "demo")
+            try expectEqual(during, ["Copia del sito demo"], "awake while copying")
+            try expectEqual(desk.awake, [], "free to sleep afterwards")
+
+            let lock = try desk.archive.lock()
+            defer { close(lock) }
+            try desk.refusal("backup", "demo")
+            try expectEqual(desk.awake, [], "also after a failure")
+        }
+    }
+
     func test_stopSignalAndResume() throws {
         let stop = CLIHandler.stopOnSignals()
         defer {
@@ -234,11 +256,14 @@ final class WebsiteCLITests {
             try expect(try desk.archive.currentManifest() == nil, "nothing half-made is published")
             try expect(try !desk.settings.source.paths.contains(desk.source), "nor backed up")
             try expectText(try desk.run("status"), "lasciata a metà", "in coda")
+            try expect(try desk.archive.savedProgress()?.crawl.pause?.contains("Copia interrotta") == true, "the reason is kept for the app")
+            try desk.archive.setPausedByUser(true)
 
             desk.isStopped = { false }
             desk.bench.server.forget()
             try expectText(try desk.run("backup", "--resume"), "copia completa", "5 salvate")
             try expectEqual(desk.bench.count("example.com/1"), 0, "what was done is not asked again")
+            try expect(try !desk.archive.isPausedByUser, "going on forgets the pause")
             try expect(try desk.settings.source.paths.contains(desk.source), "complete, so backed up")
             desk.bench.server.forget()
             try expectText(try desk.run("backup", "--resume"), "Nessuna copia lasciata a metà")

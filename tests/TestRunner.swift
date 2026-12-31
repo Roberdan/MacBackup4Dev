@@ -78,6 +78,7 @@ struct TestRunner {
         let squarespace = WebsiteSquarespaceTests()
         let websiteCLI = WebsiteCLITests()
         let screenshots = WebsiteScreenshotTests()
+        let websiteUI = WebsiteUITests()
         let homeRewrite = HomeRewriteTests()
         let optimization = BackupOptimizationTests()
         let ejection = EjectionTests()
@@ -438,6 +439,18 @@ struct TestRunner {
             ("Website.cliDrop", websiteCLI.test_dropIsShownAndAccepted),
             ("Website.cliSnapshots", websiteCLI.test_verifyAndDiffSnapshots),
             ("Website.cliSchedule", websiteCLI.test_scheduleHasItsOwnJob),
+            ("Website.cliKeepsAwake", websiteCLI.test_theMacStaysAwakeDuringACopy),
+            ("Website.uiStates", websiteUI.test_rowsSayWhatTheFilesSay),
+            ("Website.uiAttention", websiteUI.test_onlySomeStatesAskForTheUser),
+            ("Website.uiAdd", websiteUI.test_addChecksAndContactsNobody),
+            ("Website.uiRemove", websiteUI.test_removeKeepsTheCopyUnlessAsked),
+            ("Website.uiSchedule", websiteUI.test_scheduleIsWrittenOnTheSettingsOfNow),
+            ("Website.uiScheduleBusy", websiteUI.test_frequencyWaitsForTheScheduledCopy),
+            ("Website.uiCopies", websiteUI.test_copiesRunInTheirOwnProcess),
+            ("Website.uiCatchUp", websiteUI.test_missedCopyIsCaughtUp),
+            ("Website.uiCatchUpRules", websiteUI.test_catchUpRules),
+            ("Website.uiAgentRefresh", websiteUI.test_jobIsRegisteredAgainAfterAnUpdate),
+            ("Website.uiProcess", websiteUI.test_processReportsItsEnd),
             ("Website.shotCopy", screenshots.test_copyNeedsNothingElse),
             ("Website.shotOnlyChanged", screenshots.test_onlyChangedPagesAreTakenAgain),
             ("Website.shotFailures", screenshots.test_failuresAreWarnings),
