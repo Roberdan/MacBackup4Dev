@@ -81,6 +81,7 @@ final class WebsiteArchiveTests {
         rate = 0.1
         schedule = "monthly"
         enabled = false
+        robots = "owner-override"
         [website.defaults]
         [website.whole]
         url = "https://example.org"
@@ -89,14 +90,15 @@ final class WebsiteArchiveTests {
         url = "http://example.org/\\"quoted\\""
         rate = -3
         schedule = "sometimes"
+        robots = "ignore"
         [retention]
         hourly = 12
         """)
         try expectEqual(config.websites, [
-            WebsiteConfig(name: "zeta", url: "https://www.example.com/a#b", rate: 0.1, schedule: "monthly", enabled: false),
+            WebsiteConfig(name: "zeta", url: "https://www.example.com/a#b", rate: 0.1, schedule: "monthly", enabled: false, robots: "owner-override"),
             WebsiteConfig(name: "defaults"),
             WebsiteConfig(name: "whole", url: "https://example.org"),
-            WebsiteConfig(name: "not valid!", url: "http://example.org/\"quoted\"", rate: -3, schedule: "sometimes"),
+            WebsiteConfig(name: "not valid!", url: "http://example.org/\"quoted\"", rate: -3, schedule: "sometimes", robots: "ignore"),
         ], "sections parsed in order, mistyped ones kept")
         try expectEqual(config.retention.hourly, 12, "a later section is still read")
         let text = try saved(config)
@@ -131,6 +133,8 @@ final class WebsiteArchiveTests {
             try expectEqual(problem(WebsiteConfig(name: "a", url: siteURL, rate: rate)), .invalidRate(rate), "rate \(rate)")
         }
         try expectEqual(problem(WebsiteConfig(name: "a", url: siteURL, schedule: "x")), .invalidSchedule("x"), "schedule")
+        try expectEqual(problem(WebsiteConfig(name: "a", url: siteURL, robots: "ignore")), .invalidRobots("ignore"), "a mistyped rule is never a permission")
+        try expectEqual(try WebsiteConfig(name: "a", url: siteURL).site().robots, .respect, "robots.txt is respected by default")
 
         let site = try WebsiteConfig(name: "a", url: "https://WWW.Example.com").site()
         try expectEqual(site.url.absoluteString, "https://www.example.com/", "the address to request keeps www")

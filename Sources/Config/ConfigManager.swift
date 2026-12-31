@@ -116,6 +116,7 @@ struct Config {
             out.append("rate = \(website.rate)")
             out.append("schedule = \"\(Self.escape(website.schedule))\"")
             out.append("enabled = \(website.enabled)")
+            out.append("robots = \"\(Self.escape(website.robots))\"")
             out.append("")
         }
 
@@ -220,7 +221,12 @@ struct Config {
     private static func assign(section: String, key: String, stringValue: String, to config: inout Config) {
         if section.hasPrefix(websitePrefix) {
             updateWebsite(section, in: &config) {
-                if key == "url" { $0.url = stringValue } else if key == "schedule" { $0.schedule = stringValue }
+                switch key {
+                case "url": $0.url = stringValue
+                case "schedule": $0.schedule = stringValue
+                case "robots": $0.robots = stringValue
+                default: break
+                }
             }
             return
         }

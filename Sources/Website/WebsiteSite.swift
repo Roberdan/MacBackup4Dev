@@ -9,14 +9,20 @@ struct WebsiteConfig: Equatable {
     var rate = 1.0
     var schedule = WebsiteSchedule.weekly.rawValue
     var enabled = true
+    var robots = WebsiteRobotsPolicy.respect.rawValue
 
     func site() throws -> WebsiteSite { try WebsiteSite(self) }
 }
 
 enum WebsiteSchedule: String { case manual, daily, weekly, monthly }
 
+/// `ownerOverride`: the user declares to own the site, so the `Disallow` rules of its own host are not
+/// applied. Nothing else changes: pace, `Crawl-delay`, waits, reserved paths, every other host.
+enum WebsiteRobotsPolicy: String, Codable { case respect, ownerOverride = "owner-override" }
+
 enum WebsiteSiteError: LocalizedError, Equatable {
     case invalidName(String), invalidURL(String), notHTTPS(String), invalidRate(Double), invalidSchedule(String)
+    case invalidRobots(String)
     case duplicate(String, String)
 
     var errorDescription: String? {
@@ -28,6 +34,7 @@ enum WebsiteSiteError: LocalizedError, Equatable {
         case .invalidRate(let rate):
             return "Velocità non valida: \(rate) (più di 0 e al massimo \(WebsiteSite.maxRate) richieste al secondo)"
         case .invalidSchedule(let value): return "Frequenza non valida: «\(value)» (manual, daily, weekly, monthly)"
+        case .invalidRobots(let value): return "Regola per robots.txt non valida: «\(value)» (respect, owner-override)"
         case .duplicate(let name, let other): return "«\(name)» è lo stesso sito di «\(other)»"
         }
     }
@@ -43,6 +50,7 @@ struct WebsiteSite: Equatable {
     let rate: Double
     let schedule: WebsiteSchedule
     let enabled: Bool
+    let robots: WebsiteRobotsPolicy
     /// The archive folder. From the address, not the name: renaming a site keeps its history.
     let siteID: String
 
@@ -55,11 +63,13 @@ struct WebsiteSite: Equatable {
         guard let schedule = WebsiteSchedule(rawValue: config.schedule) else {
             throw WebsiteSiteError.invalidSchedule(config.schedule)
         }
+        guard let robots = WebsiteRobotsPolicy(rawValue: config.robots) else { throw WebsiteSiteError.invalidRobots(config.robots) }
         name = config.name
         self.url = url
         rate = config.rate
         self.schedule = schedule
         enabled = config.enabled
+        self.robots = robots
         siteID = address.id
     }
 
