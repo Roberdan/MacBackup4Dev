@@ -12,6 +12,7 @@ struct WebsiteProgress: Codable, Equatable {
     var generation = UUID().uuidString
     var startedAt: Date
     var queue: [String] = []
+    /// Page ids: every spelling of an address is one page.
     var done: Set<String> = []
     var failures: [Failure] = []
     var consecutive429 = 0
@@ -22,6 +23,7 @@ struct WebsiteProgress: Codable, Equatable {
     var readyToSwap = false
     /// Too few pages: kept for inspection, replaced by the next crawl unless accepted.
     var refusedDrop: Drop?
+    var crawl = WebsiteCrawlState()
 }
 
 /// One crawl being written. `current/` is only read until the final exchange.
@@ -40,12 +42,13 @@ final class WebsiteStaging {
 
     let archive: WebsiteArchive
     var progress: WebsiteProgress
-    private let fingerprint: WebsiteFingerprint
+    /// The crawler sets it once it knows the platform of the site.
+    var fingerprint: WebsiteFingerprint
     private let now: () -> Date
     private let lock: Int32
     private var isFinished = false
     private let currentManifest: WebsiteManifest?
-    private let currentPages: [String: WebsitePage]
+    let currentPages: [String: WebsitePage]
     private let currentAssets: [String: WebsiteAsset]
 
     /// Continues the interrupted crawl, if there is one. A refused one starts over, unless the
@@ -82,6 +85,17 @@ final class WebsiteStaging {
         currentPages = Dictionary(pages.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let assets = WebsiteJSON.read(WebsiteAssetList.self, archive.current.appendingPathComponent(WebsiteLayout.assets))?.assets ?? []
         currentAssets = Dictionary(assets.map { ($0.sha256, $0) }, uniquingKeysWith: { first, _ in first })
+        try saveProgress()
+    }
+
+    /// Throws away what was collected. A server that asked to wait is still owed the wait.
+    func restart() throws {
+        guard !isFinished else { throw WebsiteArchiveError.finished }
+        if FileManager.default.fileExists(atPath: archive.staging.path) { try FileManager.default.removeItem(at: archive.staging) }
+        var fresh = WebsiteProgress(siteID: archive.siteID, siteURL: progress.siteURL, startedAt: now())
+        fresh.consecutive429 = progress.consecutive429
+        fresh.retryAt = progress.retryAt
+        progress = fresh
         try saveProgress()
     }
 
@@ -187,11 +201,18 @@ final class WebsiteStaging {
         return true
     }
 
+    /// Reuses the file that this address gave last time: the page still shows it, the server no longer has it.
+    func carryAsset(url: String, use: WebsiteAsset.Use) throws -> WebsiteAsset? {
+        guard let old = currentAssets.values.first(where: { $0.urls.contains(url) }), try carry(old.path) else { return nil }
+        merge(old, uses: [use], into: &progress.assets)
+        return progress.assets[old.sha256]
+    }
+
     // MARK: - Finishing
 
     /// Checks the crawl and puts it in place of the last copy. Whatever goes wrong, `current/`
     /// stays as it was and the crawl can be finished later: this can be called again.
-    func finish(adapter: String, toolVersion: String, acceptDrop: Bool = false,
+    func finish(adapter: String, toolVersion: String, complete: Bool = true, acceptDrop: Bool = false,
                 gate: WebsiteSwapGate = WebsiteSwapGate()) throws -> Outcome {
         guard !isFinished else { throw WebsiteArchiveError.finished }
         // Not reached this time (an error, a page limit) is not "gone from the site".
@@ -209,7 +230,7 @@ final class WebsiteStaging {
         }
         progress.refusedDrop = nil
 
-        let manifest = try prepare(adapter: adapter, toolVersion: toolVersion)
+        let manifest = try prepare(adapter: adapter, toolVersion: toolVersion, complete: complete)
         progress.readyToSwap = true
         try saveProgress()
         var waited: TimeInterval = 0
@@ -224,7 +245,7 @@ final class WebsiteStaging {
         return .swapped(manifest)
     }
 
-    private func prepare(adapter: String, toolVersion: String) throws -> WebsiteManifest {
+    private func prepare(adapter: String, toolVersion: String, complete: Bool) throws -> WebsiteManifest {
         var pages = progress.pages
         var assets = progress.assets
         try keepRemovedPages(pages: &pages, assets: &assets)
@@ -245,7 +266,7 @@ final class WebsiteStaging {
         }
         let manifest = WebsiteManifest(
             siteID: archive.siteID, siteURL: progress.siteURL, generation: progress.generation,
-            startedAt: progress.startedAt, finishedAt: now(), adapter: adapter, toolVersion: toolVersion,
+            startedAt: progress.startedAt, finishedAt: now(), adapter: adapter, toolVersion: toolVersion, complete: complete,
             pages: pages.values.filter { $0.status == .ok }.count,
             removedPages: pages.values.filter { $0.status == .removed }.count, assets: assets.count, files: files)
         try replace(WebsiteLayout.manifest, with: WebsiteJSON.encode(manifest))

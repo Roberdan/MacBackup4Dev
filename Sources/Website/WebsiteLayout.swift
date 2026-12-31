@@ -66,7 +66,7 @@ enum WebsiteLayout {
 }
 
 struct WebsitePage: Codable, Equatable {
-    enum Status: String, Codable { case ok, notFound = "404", offsite, removed }
+    enum Status: String, Codable { case ok, notFound = "404", offsite, redirect, error, removed }
 
     var url: String
     var id: String
@@ -89,6 +89,14 @@ struct WebsitePage: Codable, Equatable {
 struct WebsiteIndex: Codable, Equatable {
     var version = 1
     var pages: [WebsitePage]
+}
+
+/// Old addresses and where they lead, to be set up again on a rebuilt site.
+struct WebsiteRedirectList: Codable, Equatable {
+    struct Redirect: Codable, Equatable { var from: String; var to: String; var status: Int }
+
+    var version = 1
+    var redirects: [Redirect]
 }
 
 struct WebsiteAsset: Codable, Equatable {
@@ -127,6 +135,8 @@ struct WebsiteManifest: Codable, Equatable {
     var finishedAt: Date
     var adapter: String
     var toolVersion: String
+    /// False for a first copy cut short on purpose (a path, a number of pages).
+    var complete: Bool
     var pages: Int
     var removedPages: Int
     var assets: Int
