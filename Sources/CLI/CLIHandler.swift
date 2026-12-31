@@ -76,6 +76,9 @@ enum CLIHandler {
             case "render-destination":
                 let dir = subArgs.first ?? FileManager.default.temporaryDirectory.path
                 try MainActor.assumeIsolated { try renderDestination(to: dir) }
+            case "render-websites":
+                let dir = subArgs.first ?? FileManager.default.temporaryDirectory.path
+                try MainActor.assumeIsolated { try renderWebsites(to: dir) }
             default:
                 printError("Unknown command: \(command)")
                 printUsage()

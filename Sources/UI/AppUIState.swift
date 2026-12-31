@@ -131,6 +131,9 @@ final class AppUIState: ObservableObject {
     var onRequestOnboarding: (() -> Void)?
     var onRequestEncryption: (() -> Void)?
     var onRequestDestination: (() -> Void)?
+    var onRequestWebsites: (() -> Void)?
+    /// A site that needs the user: one small line, never part of the state of the Mac backup.
+    @Published var websitesLine: String?
 
     // MARK: - 3.0: protection and coverage (computed by AppDelegate, never while rendering)
     @Published var protection: ProtectionSummary?
