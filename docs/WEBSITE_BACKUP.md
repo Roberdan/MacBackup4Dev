@@ -340,3 +340,23 @@ No merge, tag or release without Roberto's explicit OK.
 - `site/styles/` stays empty: style sheets are ordinary assets, listed in `site/code.json`.
 - Not done: videos hosted by Squarespace (served in pieces by a script); their data are kept in the block settings
   when the page publishes them.
+
+## Implementation notes (stage 5)
+
+- `CLIWebsite.swift` holds the commands; `WebsiteCommand` has the network, power, launchd and notifications as properties for
+  the tests. Unknown options are refused: a mistyped `--max-pages` must not start a crawl of the whole site.
+- The manifest also has `wholeCrawlAt` (an `--only` crawl refreshes the copy, not this date), `warnings` and `failures`: the
+  progress file that held them goes away with the exchange, and `status` needs them.
+- An interrupted crawl always goes on by itself. `--resume` goes on *only* if there is one, with the path it had.
+- `current/` enters the backup sources once, after the first complete copy. If the user takes it out later, it is not added
+  again: every summary and `status` say that the copy is not saved, and how to add it.
+- `accept-drop` publishes exactly what was refused. It still asks the site for robots.txt (stage 2), so the site must answer.
+- `remove` keeps the archive and its backup source; `--delete-archive` is a preview without `--yes`, and is refused during a
+  Mac backup or a crawl.
+- One job, `com.roberdan.macbackup4dev.websites`, serves all sites. It starts as often as the most frequent enabled site
+  asks (weekly by default, Sunday at 3:00), never at login; less frequent sites wait for their turn. After changing `schedule`
+  in the settings, run `website schedule on` again (`show` says so).
+- `verify --snapshot` cannot tell a mixed copy from a damaged one: it reports the files that differ from the manifest.
+- For stage 6: the app refreshes the registration of the backup job after an update, not yet the one of this job; and a
+  weekly run skipped on battery waits a week (the Mac backup has a catch-up in the app). Nothing keeps the Mac awake
+  during a crawl.
