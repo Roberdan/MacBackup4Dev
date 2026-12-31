@@ -410,3 +410,26 @@ No merge, tag or release without Roberto's explicit OK.
 - The power assertion is held on battery too, when the user starts a copy by hand. It does not prevent sleep with the lid closed.
 - `progress.crawl.pause` keeps the reason of the last stop, for the window.
 - To check in the installed app: the click on "Esegui ora" up to the end of a real copy, notifications included.
+
+## Implementation notes (stage 7)
+
+- `WebsitePanelKit` (reading, checking, storing), `WebsiteSecrets` (secrets), `WebsitePersonalData` (answers and people), `WebsitePanel`
+  (what was imported, and its words). `import-panel` contacts nobody, and may come before the first copy of the site.
+- The import is `current/panel/`: `manifest.json`, `REENTER.md`, `files/<32 hex of the name in the kit>.<ext>`. The manifest of the copy does
+  not list it: the import has its own list of hashes, and `website verify` checks both. Every crawl links it into the new copy just
+  before the exchange, so an import made while a crawl was suspended is not lost.
+- It is refused while the site is being copied or the Mac backup runs. The Mac backup saves it once `current/` is a source, that is after
+  the first complete copy.
+- "Encrypted" means that the snapshots go inside the encrypted image. If they stop doing so later, `status` and the window say it.
+- `manifest.json` of the kit: `{"date": "2027-01-31", "sections": {"design": "captured", "pages": {"status": "partial", "date": "…"}}}`. A section
+  the kit says nothing about is "partial": files prove that something was captured, not that all of it was. Without a date, the newest
+  file of the section counts. The age is worked out when it is shown, not at the import.
+- One link that leaves the kit refuses the whole import; a link that stays inside is not followed and is listed. A refused file never stops the others.
+- Accepted files: texts, JSON, XML, CSV, pictures and fonts. Archives, PDF and Office documents are refused: what they hold cannot be checked.
+  JSON is written again from its values. HTML and scripts become `.txt`.
+- A value taken out of one file is searched in all the others and in the file names (if 8 characters or more, not only letters).
+- `forms.json` passes by an allow-list of names. An unknown name refuses the file and is said, when it is a plain word.
+- Visitors' e-mail and IP addresses in the comments of a WordPress-style export are taken out, counted, and not among the values to type again.
+- **Limits of the search**: a password in the middle of a sentence, a column of passwords in a CSV, and everything a picture shows are not
+  recognised. The command and `REENTER.md` say that pictures are not checked. Names of people without an address may pass outside `forms.json`.
+- Measured: 11 seconds for a 16 MB export (limit 64 MB). The layout of real kits and exports is still to be tried.
