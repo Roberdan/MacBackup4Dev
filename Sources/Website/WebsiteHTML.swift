@@ -55,6 +55,8 @@ struct WebsiteHTML {
     func tag(_ node: Int) -> Tag? { nodes[node].tag.map { tags[$0] } }
     func source(_ range: Range<Int>) -> String { String(decoding: bytes[range], as: UTF8.self) }
     var all: Range<Int> { nodes.indices }
+    /// In bytes, as the ranges of the nodes.
+    var length: Int { bytes.count }
     func subtree(_ node: Int) -> Range<Int> { node..<nodes[node].end }
 
     /// From the nearest. A page nested deeper than this is not a page anybody wrote.
@@ -464,6 +466,19 @@ struct WebsiteReferences {
         return cssAddress.matches(in: text, range: NSRange(text.startIndex..., in: text)).compactMap { match in
             (1...5).lazy.compactMap { Range(match.range(at: $0), in: text) }.first.map { String(text[$0]) }
         }.filter { !$0.isEmpty && !$0.hasPrefix("#") && !$0.lowercased().hasPrefix("data:") }
+    }
+
+    /// The same style sheet with other addresses; nil leaves one as it is.
+    static func replaceAddresses(inCSS css: String, with replacement: (String) throws -> String?) rethrows -> String {
+        guard css.contains("(") || css.contains("@") else { return css }
+        var out = "", cursor = css.startIndex
+        for match in cssAddress.matches(in: css, range: NSRange(css.startIndex..., in: css)) {
+            guard let whole = Range(match.range, in: css), let group = (1...5).first(where: { match.range(at: $0).location != NSNotFound }),
+                  let address = Range(match.range(at: group), in: css), let new = try replacement(String(css[address])) else { continue }
+            out += css[cursor..<whole.lowerBound] + (group > 3 ? "@import \"\(new)\"" : "url(\"\(new)\")")
+            cursor = whole.upperBound
+        }
+        return out + css[cursor...]
     }
 }
 

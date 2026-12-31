@@ -53,6 +53,7 @@ swiftc \
     -framework IOKit \
     -framework NetFS \
     -framework Network \
+    -framework WebKit \
     -o "$BINARY" \
     $SWIFT_FILES
 

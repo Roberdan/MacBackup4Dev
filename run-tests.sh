@@ -43,6 +43,7 @@ swiftc \
     -framework IOKit \
     -framework NetFS \
     -framework Network \
+    -framework WebKit \
     -o build/MacBackup4DevTests \
     "${SOURCES[@]}" "${TESTS[@]}"
 
