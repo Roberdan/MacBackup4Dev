@@ -9,6 +9,7 @@ struct Config {
     var databases: DatabaseConfig = DatabaseConfig()
     var coverage: CoverageConfig = CoverageConfig()
     var applications: ApplicationsConfig = ApplicationsConfig()
+    var performance: PerformanceConfig = PerformanceConfig()
     /// Encrypted store on the backup disk (4.1). Empty = plain folder (3.x setups).
     var encryption: EncryptionConfig = EncryptionConfig()
     /// User-defined restore topics; they extend (and can override) the built-in ones.
@@ -69,6 +70,11 @@ struct Config {
             out.append("container = \"\(Self.escape(setup.container))\"")
             out.append("volume = \"\(Self.escape(setup.volume))\"")
             if !encryption.share.isEmpty { out.append("share = \"\(Self.escape(encryption.share))\"") }
+            out.append("")
+        }
+        if let compress = performance.compress {
+            out.append("[performance]")
+            out.append("compress = \(compress)")
             out.append("")
         }
         out.append("[protection]")
@@ -232,6 +238,7 @@ struct Config {
         case "protection.include_rights_managed_files": config.protection.includeRightsManagedFiles = boolValue
         case "protection.include_cloud_storage": config.protection.includeCloudStorage = boolValue
         case "applications.capture": config.applications.capture = boolValue
+        case "performance.compress": config.performance.compress = boolValue
         case "coverage.auto_include": config.coverage.autoInclude = boolValue
         case "databases.postgres_cluster_incremental": config.databases.postgresClusterIncremental = boolValue
         default: break
@@ -335,6 +342,11 @@ struct CoverageConfig: Equatable {
     var ignore: [String] = []
     /// Apps of the old Mac the user does not want back: never listed as missing.
     var ignoreApps: [String] = []
+}
+
+struct PerformanceConfig: Equatable {
+    /// Transparent compression of new copies. Not set: on in an encrypted store, off elsewhere.
+    var compress: Bool?
 }
 
 struct ApplicationsConfig: Equatable {

@@ -173,6 +173,7 @@ enum AutomaticCoverage {
                               options: BackupRunOptions = BackupRunOptions(),
                               onPrepared: (Config) async -> Void = { _ in }) async throws -> BackupRunResult? {
         Log.info("Backup starting: preparing the settings")
+        let started = PhaseClock.now()
         let lastCheck = statusWriter.readCoverage()
         let savedByLastBackup = lastCheck?.addedByBackup ?? []
         let preparation = try prepareReporting(from: url, selectedPaths: selectedPaths,
@@ -182,15 +183,19 @@ enum AutomaticCoverage {
         await onPrepared(preparation.config)
         var runOptions = options
         runOptions.automaticallyIncluded = preparation.added
+        runOptions.earlierPhases[.prepare] = PhaseClock.now() - started
         // A NAS is connected for the backup only, then closed and disconnected: a store left open
         // on a share that vanishes (the Mac leaves home) is how a sparsebundle gets damaged.
         let config = preparation.config
         // Only a share this run connected is disconnected by it: one the app holds for a restore,
         // or the user connected, stays (the app releases its own when idle).
         var connectedHere = false
+        var finished: String?
         if let share = config.encryption.networkShare, let setup = config.encryption.setup {
             Log.info("Connecting the network share")
+            let connecting = PhaseClock.now()
             connectedHere = try NAS.ensureMounted(share, expected: URL(fileURLWithPath: setup.container).deletingLastPathComponent())
+            runOptions.earlierPhases[.nasMount] = PhaseClock.now() - connecting
         }
         defer {
             if config.encryption.networkShare != nil {
@@ -198,11 +203,22 @@ enum AutomaticCoverage {
                 if FileManager.default.fileExists(atPath: config.destination.path) {
                     ProtectionSummary.saveCache(ProtectionSummary.briefs(destination: URL(fileURLWithPath: config.destination.path)))
                 }
-                if connectedHere, !DestinationMove.isMoving { NAS.release(config) }
+                if connectedHere, !DestinationMove.isMoving {
+                    let closing = PhaseClock.now()
+                    NAS.release(config)
+                    let seconds = PhaseClock.now() - closing
+                    PhaseClock.log(.storeClose, seconds)
+                    if let finished {
+                        do { try statusWriter.recordStoreClose(snapshot: finished, seconds: seconds) }
+                        catch { Log.warn("Closing time not recorded: \(error.localizedDescription)") }
+                    }
+                }
             }
         }
         Log.info("Preparation done: starting the backup engine")
-        return try await BackupEngine.run(config: config, statusWriter: statusWriter, options: runOptions)
+        let result = try await BackupEngine.run(config: config, statusWriter: statusWriter, options: runOptions)
+        finished = result?.snapshot.lastPathComponent
+        return result
     }
 
     /// `databaseGaps` replaces the walk over every source for uncopied databases, which takes

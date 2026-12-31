@@ -166,10 +166,11 @@ extension BackupEngine {
                             completeFile: String? = nil,
                             protectionGuard: RightsManagementGuard = RightsManagementGuard(),
                             directories: BackupDirectories = BackupDirectories(),
+                            compression: StoreCompression? = nil,
                             isCloudOnly: (String) -> Bool = CoverageAuditor.isCloudOnly) async -> FileResult {
         guard isCloudOnly(entry.absolutePath) else {
             return saveFile(entry: entry, destFile: destFile, prevFile: prevFile,
-                            protectionGuard: protectionGuard, directories: directories)
+                            protectionGuard: protectionGuard, directories: directories, compression: compression)
         }
         // Only in iCloud (2026-12-09: 37,099 Documents files evicted by macOS, every one an error,
         // because the protection check reads the source first). Unchanged since the last backup:
@@ -194,13 +195,13 @@ extension BackupEngine {
         return CoverageAuditor.withDownloads {
             _ = GitSafety.download(entry.absolutePath)
             return saveFile(entry: entry, destFile: destFile, prevFile: prevFile,
-                            protectionGuard: protectionGuard, directories: directories)
+                            protectionGuard: protectionGuard, directories: directories, compression: compression)
         }
     }
 
     private static func saveFile(entry: FileEntry, destFile: String, prevFile: String?,
                                  protectionGuard: RightsManagementGuard,
-                                 directories: BackupDirectories) -> FileResult {
+                                 directories: BackupDirectories, compression: StoreCompression?) -> FileResult {
         // Apply the user's exclusion before both hard links and copies. Old snapshots
         // remain untouched, but excluded files must not enter a new snapshot.
         do {
@@ -235,6 +236,7 @@ extension BackupEngine {
         func copy() throws -> FileResult {
             try HardLinker.copyFile(from: entry.absolutePath, to: destFile)
             HardLinker.preserveModificationTime(at: destFile, mtime: entry.mtime)
+            compression?.apply(to: destFile)
             return .copied(bytes: entry.size)
         }
         do {

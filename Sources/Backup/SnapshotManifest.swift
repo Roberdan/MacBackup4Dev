@@ -47,6 +47,13 @@ struct SnapshotManifest: Codable, Equatable {
     /// `cleanup-worktrees` looks at everything anew).
     var retainedWorktreeCopies: [String]? = nil
 
+    /// New copies stored compressed by this backup: the user's files, and the applications.
+    /// Nil when nothing was to compress or the snapshot predates it.
+    var compression: StoreCompression.Summary? = nil
+    var applicationCompression: StoreCompression.Summary? = nil
+    /// How long each phase took. Nil in snapshots that predate the measurement.
+    var timings: PhaseTimings? = nil
+
     static let directoryName = "_rustymacbackup"
     static let fileName = "manifest.json"
 
