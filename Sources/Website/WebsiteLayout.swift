@@ -126,6 +126,10 @@ struct WebsiteAssetList: Codable, Equatable {
 /// The only file that changes at every crawl.
 struct WebsiteManifest: Codable, Equatable {
     struct File: Codable, Equatable { var sha256: String; var size: Int64 }
+    /// A version of a file on the server: the next crawl asks for it only if it is no longer this one.
+    struct Known: Codable, Equatable { var path: String; var contentType: String; var validator: WebsiteValidator }
+    /// `ignored`: how many requests the `Disallow` rules of the site would have stopped.
+    struct Robots: Codable, Equatable { var policy: WebsiteRobotsPolicy; var ignored: Int }
 
     var version = 1
     var siteID: String
@@ -140,8 +144,11 @@ struct WebsiteManifest: Codable, Equatable {
     var pages: Int
     var removedPages: Int
     var assets: Int
+    var robots: Robots?
     /// Every file except this one.
     var files: [String: File]
+    /// By address. Here and not in `index.json`: a server may change them with the content unchanged.
+    var known: [String: Known]?
 
     static func read(from folder: URL) -> WebsiteManifest? {
         WebsiteJSON.read(WebsiteManifest.self, folder.appendingPathComponent(WebsiteLayout.manifest))

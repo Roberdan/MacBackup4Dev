@@ -14,6 +14,7 @@ final class SafeFetcher {
         let location: String?
         let retryAfter: String?
         let size: Int64
+        let validator: WebsiteValidator?
     }
 
     enum Failure: LocalizedError, Equatable {
@@ -88,8 +89,9 @@ final class SafeFetcher {
 
     var isFull: Bool { received >= limits.siteBytes }
 
-    /// One request. The body of a 2xx answer goes to `file`; any other body is thrown away.
-    func fetch(_ address: WebsiteURL, method: Method = .get, to file: URL? = nil, maxBytes: Int64 = 200 << 20) throws -> Response {
+    /// One request. With `unlessStill` the server may answer 304, "you already have it". The body of a 2xx answer goes to `file`; any other body is thrown away.
+    func fetch(_ address: WebsiteURL, method: Method = .get, to file: URL? = nil, maxBytes: Int64 = 200 << 20,
+               unlessStill validator: WebsiteValidator? = nil) throws -> Response {
         let url = try checked(address)
         guard !isFull else { throw Failure.siteTooLarge(limits.siteBytes) }
         try waitForTurn()
@@ -101,6 +103,8 @@ final class SafeFetcher {
         var request = URLRequest(url: boundary.connectTo(url))
         request.httpMethod = method.rawValue
         request.httpShouldHandleCookies = false
+        if let tag = validator?.etag { request.setValue(tag, forHTTPHeaderField: "If-None-Match") }
+        if let date = validator?.lastModified { request.setValue(date, forHTTPHeaderField: "If-Modified-Since") }
         let siteLeft = limits.siteBytes - received
         try transfer.begin(file: method == .get ? file : nil, limit: min(maxBytes, siteLeft))
         let task = session.dataTask(with: request)
@@ -124,7 +128,9 @@ final class SafeFetcher {
         }
         return Response(status: response.statusCode, contentType: response.value(forHTTPHeaderField: "Content-Type") ?? "",
                         location: response.value(forHTTPHeaderField: "Location").map(Self.utf8),
-                        retryAfter: response.value(forHTTPHeaderField: "Retry-After"), size: transfer.size)
+                        retryAfter: response.value(forHTTPHeaderField: "Retry-After"), size: transfer.size,
+                        validator: WebsiteValidator(etag: response.value(forHTTPHeaderField: "ETag"),
+                                                    lastModified: response.value(forHTTPHeaderField: "Last-Modified")))
     }
 
     /// Waits in short steps, so that a stop does not have to wait 15 minutes.
@@ -171,6 +177,23 @@ final class SafeFetcher {
     /// A raw UTF-8 header is handed over as Latin-1.
     private static func utf8(_ header: String) -> String {
         header.data(using: .isoLatin1).flatMap { String(data: $0, encoding: .utf8) } ?? header
+    }
+}
+
+/// What a server gave to recognise one version of a file, to be repeated to it as it was.
+struct WebsiteValidator: Codable, Equatable {
+    var etag: String?
+    var lastModified: String?
+
+    /// Nil when there is nothing that can be repeated.
+    init?(etag: String?, lastModified: String?) {
+        func usable(_ text: String?) -> String? {
+            guard let text, !text.isEmpty, text.utf8.count <= 512, text.utf8.allSatisfy({ (32...126).contains($0) }) else { return nil }
+            return text
+        }
+        self.etag = usable(etag)
+        self.lastModified = usable(lastModified)
+        if self.etag == nil, self.lastModified == nil { return nil }
     }
 }
 

@@ -4,7 +4,8 @@ import UniformTypeIdentifiers
 /// What the crawler must remember besides the queue, saved with it.
 struct WebsiteCrawlState: Codable, Equatable {
     /// `sha256` is nil when the file could not be had. `children` are the addresses in a style sheet.
-    struct Asset: Codable, Equatable { var sha256: String?; var children: [String] = [] }
+    /// `from` is the address that gave it.
+    struct Asset: Codable, Equatable { var sha256: String?; var children: [String] = []; var from: String? }
 
     /// The path this crawl is limited to.
     var only: String?
@@ -21,6 +22,10 @@ struct WebsiteCrawlState: Codable, Equatable {
     var foundOn: [String: String] = [:]
     var attempts: [String: Int] = [:]
     var warnings: [String] = []
+    /// Requests made against a `Disallow` of the site, by its owner's choice.
+    var ignoredRules: Int?
+    /// robots.txt does not let us read the data of the platform.
+    var isExtraRefused: Bool?
 }
 
 enum WebsiteCrawlError: LocalizedError, Equatable {
@@ -51,8 +56,14 @@ struct WebsiteCrawlReport {
     let pages: Int
     let failures: [WebsiteProgress.Failure]
     let warnings: [String]
+    let robots: WebsiteManifest.Robots
 
     var message: String {
+        let ignored = robots.ignored == 0 ? "" : ". Divieti di robots.txt ignorati per scelta del proprietario: \(robots.ignored) richieste"
+        return result + ignored
+    }
+
+    private var result: String {
         switch outcome {
         case .swapped(let manifest):
             return "\(manifest.complete ? "Copia completa" : "Copia parziale"): \(manifest.pages) pagine, \(manifest.assets) file"
@@ -84,7 +95,7 @@ final class WebsiteCrawler {
     }
 
     struct Environment {
-        var adapters: [WebsiteAdapter] = []
+        var adapters: [WebsiteAdapter] = [SquarespaceAdapter()]
         var boundary = SafeFetcher.Boundary()
         var limits = SafeFetcher.Limits()
         var gate = WebsiteSwapGate()
@@ -104,6 +115,8 @@ final class WebsiteCrawler {
 
     private enum Fetched {
         case content(SafeFetcher.Response, file: URL, at: WebsiteURL)
+        /// The file of the last copy is still the right one.
+        case unchanged(WebsiteManifest.Known, at: WebsiteURL)
         case redirect(to: WebsiteURL, status: Int, isOffsite: Bool)
         case status(Int)
     }
@@ -124,6 +137,7 @@ final class WebsiteCrawler {
     private let staging: WebsiteStaging
     private let fetcher: SafeFetcher
     private let siteInterval: TimeInterval
+    private let robotsPolicy: WebsiteRobotsPolicy
     private var adapter: WebsiteAdapter = GenericWebsiteAdapter()
     private var robots: [String: Result<WebsiteRobots, Unavailable>] = [:]
     private var known: Set<String> = []
@@ -139,6 +153,7 @@ final class WebsiteCrawler {
         guard let home = WebsiteURL(site.url.absoluteString) else { throw WebsiteSiteError.invalidURL(site.url.absoluteString) }
         self.home = home
         self.options = options
+        robotsPolicy = site.robots
         self.environment = environment
         only = try options.only.flatMap(Self.scope)
         let authority = home.authority
@@ -231,11 +246,13 @@ final class WebsiteCrawler {
         }
         try staging.write(WebsiteJSON.encode(WebsiteRedirectList(redirects: redirects.values.sorted { $0.from < $1.from })),
                           to: "site/redirects.json")
+        try staging.carryUnreached()
+        try WebsiteSummary.write(to: staging, home: home, adapter: adapter, isOwn: isOwn)
         do {
             // A partial crawl on top of a complete copy leaves it complete: the rest was carried over.
             let complete = !isPartial || staging.archive.currentManifest()?.complete == true
             switch try staging.finish(adapter: adapter.name, toolVersion: environment.version, complete: complete,
-                                      acceptDrop: options.acceptDrop, gate: environment.gate) {
+                                      acceptDrop: options.acceptDrop, robots: robotsUse, gate: environment.gate) {
             case .swapped(let manifest): return .swapped(manifest)
             case .refusedDrop(let previous, let found): return .refusedDrop(previous: previous, found: found)
             case .postponed: return .postponed
@@ -264,8 +281,10 @@ final class WebsiteCrawler {
 
     private func report(_ outcome: WebsiteCrawlReport.Outcome) -> WebsiteCrawlReport {
         WebsiteCrawlReport(outcome: outcome, pages: staging.progress.pages.values.filter { $0.status == .ok }.count,
-                           failures: staging.progress.failures, warnings: staging.progress.crawl.warnings)
+                           failures: staging.progress.failures, warnings: staging.progress.crawl.warnings, robots: robotsUse)
     }
+
+    private var robotsUse: WebsiteManifest.Robots { .init(policy: robotsPolicy, ignored: staging.progress.crawl.ignoredRules ?? 0) }
 
     // MARK: - Where to start
 
@@ -292,17 +311,27 @@ final class WebsiteCrawler {
 
     private func readSitemap(_ url: WebsiteURL, isExpected: Bool) throws -> WebsiteSitemap? {
         let path = WebsiteLayout.sitemap(url)
+        func parse(_ data: Data) -> WebsiteSitemap {
+            let sitemap = WebsiteSitemap(data)
+            if sitemap.isDamaged { warn("Mappa del sito danneggiata: \(url.absolute)") }
+            return sitemap
+        }
         do {
             guard siteHosts.contains(url.authority) else { throw Unavailable(reason: "fuori dal sito") }
             switch try follow(url, within: siteHosts, maxBytes: Self.maxPageBytes) {
-            case .content(let response, let file, _):
+            case .content(let response, let file, let final):
                 defer { try? FileManager.default.removeItem(at: file) }
                 let data = try Data(contentsOf: file)
-                guard !isHTML(response, data) else { throw Unavailable(reason: "non è una mappa del sito") }
+                guard !isHTML(response.contentType, data) else { throw Unavailable(reason: "non è una mappa del sito") }
                 try staging.write(data, to: path)
-                let sitemap = WebsiteSitemap(data)
-                if sitemap.isDamaged { warn("Mappa del sito danneggiata: \(url.absolute)") }
-                return sitemap
+                remember(final, response.contentType, response.validator, as: path)
+                return parse(data)
+            case .unchanged(let known, let final):
+                guard known.path.hasPrefix("site/sitemap/") else { throw Unavailable(reason: "non è una mappa del sito") }
+                let data = try staging.readCurrent(known.path)
+                try staging.write(data, to: path)
+                remember(final, known.contentType, known.validator, as: path)
+                return parse(data)
             case .status(let code): throw Unavailable(reason: "risposta \(code)")
             case .redirect: throw Unavailable(reason: "rinvio fuori dal sito")
             }
@@ -315,7 +344,7 @@ final class WebsiteCrawler {
 
     private func enqueue(_ address: WebsiteURL, from page: String?, anywhere: Bool = false) {
         let url = address.secured
-        guard siteHosts.contains(url.authority), !SafeFetcher.isForbidden(url), anywhere || isInScope(url),
+        guard siteHosts.contains(url.authority), !SafeFetcher.isForbidden(url), !adapter.isRepeatedView(url), anywhere || isInScope(url),
               known.insert(url.id).inserted else { return }
         staging.progress.queue.append(url.absolute)
         if let page { staging.progress.crawl.foundOn[url.id] = page }
@@ -342,8 +371,19 @@ final class WebsiteCrawler {
             case .content(let response, let file, let final):
                 defer { try? FileManager.default.removeItem(at: file) }
                 let data = try Data(contentsOf: file)
-                if isHTML(response, data) { try savePage(url, at: final, data, response.contentType) }
-                else { try saveLinkedFile(url, file, response.contentType) }
+                if isHTML(response.contentType, data) { try savePage(url, at: final, data, response.contentType, response.validator) }
+                else { try saveLinkedFile(url, file, response.contentType, response.validator, at: final) }
+            case .unchanged(let known, let final):
+                if known.path.hasPrefix("pages/") {
+                    try savePage(url, at: final, staging.readCurrent(known.path), known.contentType, known.validator)
+                } else {
+                    let use = WebsiteAsset.Use(page: staging.progress.crawl.foundOn[url.id] ?? home.id)
+                    guard let asset = try staging.reuseAsset(at: known.path, url: url.absolute, use: use) else {
+                        throw Unavailable(reason: "file della copia precedente non leggibile", isTransient: true)
+                    }
+                    staging.progress.crawl.assets[url.absolute] = .init(sha256: asset.sha256, from: url.absolute)
+                    remember(final, known.contentType, known.validator, as: known.path)
+                }
             }
         } catch let error as Unavailable {
             // Left in the queue: the main loop sees the limit and stops there.
@@ -372,7 +412,7 @@ final class WebsiteCrawler {
         try staging.record(page)
     }
 
-    private func savePage(_ url: WebsiteURL, at final: WebsiteURL, _ data: Data, _ contentType: String) throws {
+    private func savePage(_ url: WebsiteURL, at final: WebsiteURL, _ data: Data, _ contentType: String, _ validator: WebsiteValidator?) throws {
         var html = WebsiteHTML(data, contentType: contentType)
         if staging.progress.crawl.adapter == nil {
             let found = environment.adapters.first { $0.recognises(html, page: final) } ?? GenericWebsiteAdapter()
@@ -388,56 +428,107 @@ final class WebsiteCrawler {
         let raw = WebsiteLayout.page(url.id, WebsiteLayout.rawHTML)
         // An unchanged page keeps its old bytes: everything else is derived from what is kept.
         if try staging.write(data, to: raw) == .kept { html = WebsiteHTML(try staging.read(raw), contentType: contentType) }
+        remember(final, contentType, validator, as: raw)
         let references = WebsiteReferences(html, base: final)
         var details = WebsitePageDetails(url: final, html: html, references: references)
-        let extras = try fetchExtras(of: final, id: url.id, warnings: &details.warnings)
+        details.contentType = contentType.isEmpty ? nil : contentType
+        var source = WebsitePageSource(url: final, html: html, base: references.base)
+        try fetchExtras(id: url.id, isSamePage: staging.isCarried(raw), into: &source, warnings: &details.warnings)
+        details.blocks = adapter.blocks(source, in: nil)
+        details.scripts = WebsiteSummary.scripts(source, adapter, isOwn).map(\.script)
+        adapter.normalize(&details, source: source)
 
-        var embeds: Set<String> = []
+        var embeds = Set(details.blocks.flatMap(\.embeds).compactMap { WebsiteURL($0) }.filter { !isOwn($0.secured) }.map(\.absolute))
         let pages = references.frames.filter { siteHosts.contains($0.secured.authority) }
         for frame in references.frames where !siteHosts.contains(frame.secured.authority) { embeds.insert(frame.absolute) }
-        let files = references.links.map(\.secured).filter { siteHosts.contains($0.authority) && Self.isFile($0) }
-        let saved = try saveAssets(references.resources.map(\.secured), files: files, page: url.id, embeds: &embeds)
+        let files = references.links.map(\.secured).filter { isOwn($0) && Self.isFile($0) }
+        // Pictures named only in the data of the platform are part of the page too.
+        let images = (details.blocks.flatMap(\.images) + [details.featuredImage].compactMap { $0 }).compactMap { WebsiteURL($0.url) }
+        let saved = try saveAssets(references.resources.map(\.secured) + images, files: files, page: url.id, embeds: &embeds)
         details.embeds = embeds.sorted()
         details.assets = saved.sorted { $0.key < $1.key }.map { .init(url: $0.key, sha256: $0.value) }
-        adapter.normalize(&details, html: html, extras: extras)
+        for block in details.blocks.indices {
+            for image in details.blocks[block].images.indices {
+                try complete(&details.blocks[block].images[image], from: saved)
+                if let id = details.blocks[block].id, let sha256 = details.blocks[block].images[image].sha256 {
+                    staging.progress.assets[sha256]?.add(urls: [], uses: [.init(page: url.id, block: id)])
+                }
+            }
+        }
+        if var image = details.featuredImage {
+            try complete(&image, from: saved)
+            details.featuredImage = image
+        }
         try staging.write(WebsiteJSON.encode(details), to: WebsiteLayout.page(url.id, "page.json"))
         // The address that answered: the same whichever spelling was met first.
         try record(final, .ok, title: details.title)
-        for link in references.links + pages where !Self.isFile(link) { enqueue(link, from: url.id) }
+        let items = (details.items ?? []).compactMap { WebsiteURL($0) }
+        for link in references.links + pages + items where !Self.isFile(link) { enqueue(link, from: url.id) }
     }
 
-    private func fetchExtras(of page: WebsiteURL, id: String, warnings: inout [String]) throws -> [String: Data] {
-        var extras: [String: Data] = [:]
-        for (name, url) in adapter.extraFiles(for: page).sorted(by: { $0.key < $1.key }) {
+    /// The file of an image, and whether it is as large as the page says the original is.
+    private func complete(_ image: inout WebsiteBlock.Image, from saved: [String: String?]) throws {
+        guard let url = WebsiteURL(image.url), let sha256 = saved[url.absolute] ?? nil, let asset = staging.progress.assets[sha256] else { return }
+        image.sha256 = sha256
+        let choices = adapter.downloads(for: url)
+        let from = staging.progress.crawl.assets[choices[0].absolute]?.from
+        var resolution = WebsiteBlock.Image.Resolution(from: from)
+        // Some cameras write a megabyte of notes before the size.
+        let start = try Self.start(of: staging.archive.staging.appendingPathComponent(asset.path), count: 1 << 20)
+        if let size = WebsiteImageSize.read(start) {
+            (resolution.width, resolution.height) = (size.width, size.height)
+            let isWide = (image.declaredWidth ?? image.largestSrcset).map { size.width >= $0 } ?? false
+            // A picture taken with the camera turned is saved lying down.
+            let isTurned = image.declaredWidth.map { size.height >= $0 } ?? false && image.declaredHeight.map { size.width >= $0 } ?? false
+            resolution.isConfirmed = choices.count > 1 && from == choices[0].absolute && (isWide || isTurned)
+        }
+        image.resolution = resolution
+    }
+
+    private func fetchExtras(id: String, isSamePage: Bool, into source: inout WebsitePageSource, warnings: inout [String]) throws {
+        for (name, url) in adapter.extraFiles(for: source.url).sorted(by: { $0.key < $1.key }) {
             let path = WebsiteLayout.page(id, name)
             do {
-                guard case .content(_, let file, _) = try follow(url, within: siteHosts, maxBytes: Self.maxPageBytes) else {
-                    throw Unavailable(reason: "risposta inattesa")
+                switch try follow(url, within: siteHosts, maxBytes: Self.maxPageBytes) {
+                case .content(let response, let file, let final):
+                    defer { try? FileManager.default.removeItem(at: file) }
+                    try staging.write(Data(contentsOf: file), to: path)
+                    remember(final, response.contentType, response.validator, as: path)
+                case .unchanged(let known, let final) where known.path == path:
+                    try staging.write(staging.readCurrent(path), to: path)
+                    remember(final, known.contentType, known.validator, as: path)
+                default: throw Unavailable(reason: "risposta inattesa")
                 }
-                defer { try? FileManager.default.removeItem(at: file) }
-                try staging.write(Data(contentsOf: file), to: path)
             } catch let error as Unavailable {
-                fail(url, error.reason)
-                guard try staging.carry(path) else {
-                    warnings.append("\(name) non disponibile")
-                    continue
+                if error.isRule {
+                    // Not a failure: the site asks it. The old answer is good only for the same page.
+                    staging.progress.crawl.isExtraRefused = true
+                    warn("robots.txt non permette di leggere i dati della piattaforma (\(name)): le pagine sono descritte solo dal loro HTML")
+                    guard try isSamePage && staging.carry(path) else { source.missing[name] = .robots; continue }
+                } else {
+                    fail(url, error.reason)
+                    guard try staging.carry(path) else {
+                        warnings.append("\(name) non disponibile")
+                        source.missing[name] = .unavailable
+                        continue
+                    }
+                    if !isSamePage { warnings.append("\(name) è della copia precedente") }
                 }
             }
             let data = try staging.read(path)
-            if name.hasSuffix(".json.txt"), (try? JSONSerialization.jsonObject(with: data, options: .fragmentsAllowed)) == nil {
-                warnings.append("\(name) non è JSON valido")
-            }
-            extras[name] = data
+            if name.hasSuffix(".json.txt"), WebsiteJSONValue(data) == nil { warnings.append("\(name) non è JSON valido") }
+            source.extras[name] = data
         }
-        return extras
     }
 
     /// A link that looked like a page and is a document.
-    private func saveLinkedFile(_ url: WebsiteURL, _ file: URL, _ contentType: String) throws {
+    private func saveLinkedFile(_ url: WebsiteURL, _ file: URL, _ contentType: String, _ validator: WebsiteValidator?,
+                                at final: WebsiteURL) throws {
         let page = staging.progress.crawl.foundOn[url.id] ?? home.id
         let asset = try staging.storeAsset(fileAt: file, url: url.absolute, contentType: Self.mediaType(contentType),
                                            ext: Self.fileExtension(url, contentType), use: .init(page: page))
-        staging.progress.crawl.assets[url.absolute] = .init(sha256: asset.sha256)
+        staging.progress.crawl.assets[url.absolute] = .init(sha256: asset.sha256, from: url.absolute)
+        remember(final, contentType, validator, as: asset.path)
     }
 
     // MARK: - Files
@@ -458,70 +549,99 @@ final class WebsiteCrawler {
                 break
             }
             guard !result.keys.contains(url.absolute), !embeds.contains(url.absolute), !SafeFetcher.isForbidden(url) else { continue }
-            guard siteHosts.union(adapter.assetHosts).contains(url.authority) else {
+            guard isOwn(url) else {
                 embeds.insert(url.absolute)
                 continue
             }
-            let asset = try staging.progress.crawl.assets[url.absolute] ?? download(url, page: page, isLink: linked.contains(url))
-            staging.progress.crawl.assets[url.absolute] = asset
+            // The sizes of one image share the first address, so they are one download.
+            let choices = adapter.downloads(for: url), key = choices[0].absolute
+            let asset = try staging.progress.crawl.assets[key] ?? download(choices, page: page, isLink: linked.contains(url))
+            staging.progress.crawl.assets[key] = asset
             let use = WebsiteAsset.Use(page: page)
-            if let sha256 = asset.sha256 {
-                if staging.progress.assets[sha256]?.uses.contains(use) == false { staging.progress.assets[sha256]?.add(urls: [], uses: [use]) }
-                result[url.absolute] = .some(sha256)
-            } else {
-                result[url.absolute] = .some(try staging.carryAsset(url: url.absolute, use: use)?.sha256)
+            if let sha256 = asset.sha256, staging.progress.assets[sha256]?.uses.contains(use) == false {
+                staging.progress.assets[sha256]?.add(urls: [], uses: [use])
             }
+            result[url.absolute] = .some(asset.sha256)
             queue += asset.children.compactMap { WebsiteURL($0) }
             try saveNowAndThen()
         }
         return result
     }
 
-    private func download(_ url: WebsiteURL, page: String, isLink: Bool) throws -> WebsiteCrawlState.Asset {
-        do {
-            let fetched: Fetched
-            do { fetched = try follow(url, within: fetcher.hosts, maxBytes: Self.maxAssetBytes) }
-            catch let error as Unavailable where error.isTransient {
-                fetched = try follow(url, within: fetcher.hosts, maxBytes: Self.maxAssetBytes)
-            }
-            switch fetched {
-            case .status(let code): throw Unavailable(reason: "risposta \(code)")
-            case .redirect(let target, _, _): throw Unavailable(reason: "rinvio a \(target.absolute)")
-            case .content(let response, let file, let final):
-                defer { try? FileManager.default.removeItem(at: file) }
-                let start = try Self.start(of: file)
-                if isHTML(response, start) {
-                    // `/minutes.pdf` may be a page about the PDF.
-                    guard isLink else { throw Unavailable(reason: "una pagina al posto di un file") }
-                    enqueue(url, from: page)
-                    return .init(sha256: nil)
+    /// The first address that gives a file. The copy we already have of a better one is preferred to a
+    /// worse one of today.
+    private func download(_ choices: [WebsiteURL], page: String, isLink: Bool) throws -> WebsiteCrawlState.Asset {
+        var problem: (url: WebsiteURL, reason: String)?
+        for url in choices {
+            do {
+                let asset = try download(url, page: page, isLink: isLink)
+                if problem != nil { warn("Alcune immagini non si possono avere in originale: è scritto in ogni pagina quali") }
+                return asset
+            } catch let error as Unavailable {
+                problem = problem ?? (url, error.reason)
+                if let old = try staging.carryAsset(url: url.absolute, use: .init(page: page)) {
+                    fail(url, error.reason)
+                    return .init(sha256: old.sha256, children: try children(of: old, at: url), from: url.absolute)
                 }
-                let ext = Self.fileExtension(final, response.contentType)
-                let asset = try staging.storeAsset(fileAt: file, url: url.absolute, contentType: Self.mediaType(response.contentType),
-                                                   ext: ext, use: .init(page: page))
-                guard asset.ext == "css", asset.size <= Self.maxPageBytes else { return .init(sha256: asset.sha256) }
-                let css = String(decoding: try staging.read(asset.path), as: UTF8.self)
-                let children = WebsiteReferences.addresses(inCSS: css).compactMap(final.resolve).map(\.secured.absolute)
-                return .init(sha256: asset.sha256, children: children)
+                if fetcher.isFull { break }
             }
-        } catch let error as Unavailable {
-            fail(url, error.reason)
+        }
+        if let problem { fail(problem.url, problem.reason) }
+        return .init(sha256: nil)
+    }
+
+    private func download(_ url: WebsiteURL, page: String, isLink: Bool) throws -> WebsiteCrawlState.Asset {
+        let fetched: Fetched
+        do { fetched = try follow(url, within: fetcher.hosts, maxBytes: Self.maxAssetBytes) }
+        catch let error as Unavailable where error.isTransient {
+            fetched = try follow(url, within: fetcher.hosts, maxBytes: Self.maxAssetBytes)
+        }
+        /// `/minutes.pdf` may be a page about the PDF.
+        func asPage() throws -> WebsiteCrawlState.Asset {
+            guard isLink else { throw Unavailable(reason: "una pagina al posto di un file") }
+            enqueue(url, from: page)
             return .init(sha256: nil)
+        }
+        switch fetched {
+        case .status(let code): throw Unavailable(reason: "risposta \(code)")
+        case .redirect(let target, _, _): throw Unavailable(reason: "rinvio a \(target.absolute)")
+        case .unchanged(let known, let final):
+            if known.path.hasPrefix("pages/") { return try asPage() }
+            guard let asset = try staging.reuseAsset(at: known.path, url: url.absolute, use: .init(page: page)) else {
+                throw Unavailable(reason: "file della copia precedente non leggibile")
+            }
+            remember(final, known.contentType, known.validator, as: asset.path)
+            return .init(sha256: asset.sha256, children: try children(of: asset, at: final), from: url.absolute)
+        case .content(let response, let file, let final):
+            defer { try? FileManager.default.removeItem(at: file) }
+            if isHTML(response.contentType, try Self.start(of: file, count: 512)) { return try asPage() }
+            let ext = Self.fileExtension(final, response.contentType)
+            let asset = try staging.storeAsset(fileAt: file, url: url.absolute, contentType: Self.mediaType(response.contentType),
+                                               ext: ext, use: .init(page: page))
+            remember(final, response.contentType, response.validator, as: asset.path)
+            return .init(sha256: asset.sha256, children: try children(of: asset, at: final), from: url.absolute)
         }
     }
 
-    private static func start(of file: URL) throws -> Data {
+    /// What a style sheet uses.
+    private func children(of asset: WebsiteAsset, at address: WebsiteURL) throws -> [String] {
+        guard asset.ext == "css", asset.size <= Self.maxPageBytes else { return [] }
+        let css = String(decoding: try staging.read(asset.path), as: UTF8.self)
+        return WebsiteReferences.addresses(inCSS: css).compactMap(address.resolve).map(\.secured.absolute)
+    }
+
+    private static func start(of file: URL, count: Int) throws -> Data {
         let handle = try FileHandle(forReadingFrom: file)
         defer { try? handle.close() }
-        return try handle.read(upToCount: 512) ?? Data()
+        return try handle.read(upToCount: count) ?? Data()
     }
 
     private static func mediaType(_ contentType: String) -> String {
         contentType.prefix { $0 != ";" }.trimmingCharacters(in: .whitespaces).lowercased()
     }
 
-    private func isHTML(_ response: SafeFetcher.Response, _ data: Data) -> Bool {
-        let type = Self.mediaType(response.contentType)
+    private func isHTML(_ contentType: String, _ data: Data) -> Bool {
+        let type = Self.mediaType(contentType)
         if !type.isEmpty { return type == "text/html" || type == "application/xhtml+xml" }
         let start = String(decoding: data.prefix(512), as: UTF8.self).lowercased()
         return start.contains("<!doctype html") || start.contains("<html")
@@ -550,16 +670,25 @@ final class WebsiteCrawler {
         var url = start
         for _ in 0..<10 {
             if !ignoringRules, try !rules(for: url.authority).allows(url) {
-                throw Unavailable(reason: "robots.txt chiede di non leggerlo", isRule: true)
+                // The owner can waive the rules of the own site, never those of somebody else.
+                guard robotsPolicy == .ownerOverride, siteHosts.contains(url.authority) else {
+                    throw Unavailable(reason: "robots.txt chiede di non leggerlo", isRule: true)
+                }
+                staging.progress.crawl.ignoredRules = (staging.progress.crawl.ignoredRules ?? 0) + 1
             }
+            let known = ignoringRules ? nil : try staging.known(url.absolute)
             let file = staging.partialFile()
             var isKept = false
             defer { if !isKept { try? FileManager.default.removeItem(at: file) } }
-            let response = try request(url, to: file, maxBytes: maxBytes)
+            let response = try request(url, to: file, maxBytes: maxBytes, unlessStill: known?.validator)
             switch response.status {
             case 200..<300:
                 isKept = true
                 return .content(response, file: file, at: url)
+            case 304:
+                guard var known else { return .status(304) }
+                known.validator = response.validator ?? known.validator
+                return .unchanged(known, at: url)
             case 300..<400:
                 guard let target = response.location.flatMap(url.resolve) else { throw Unavailable(reason: "rinvio non valido") }
                 let next = target.secured
@@ -583,7 +712,7 @@ final class WebsiteCrawler {
             guard case .content(let response, let file, _) = fetched else { return WebsiteRobots() }
             defer { try? FileManager.default.removeItem(at: file) }
             let data = try Data(contentsOf: file)
-            guard !isHTML(response, data) else { return WebsiteRobots() }
+            guard !isHTML(response.contentType, data) else { return WebsiteRobots() }
             if isSite { try staging.write(data, to: "site/robots.txt.txt") }
             return WebsiteRobots(data)
         }
@@ -602,12 +731,13 @@ final class WebsiteCrawler {
     }
 
     /// One answer, however long the server makes us wait for it.
-    private func request(_ url: WebsiteURL, to file: URL?, maxBytes: Int64) throws -> SafeFetcher.Response {
+    private func request(_ url: WebsiteURL, to file: URL?, maxBytes: Int64,
+                         unlessStill validator: WebsiteValidator? = nil) throws -> SafeFetcher.Response {
         while true {
             try waitIfAsked()
             let response: SafeFetcher.Response
             do {
-                response = try fetcher.fetch(url, to: file, maxBytes: maxBytes)
+                response = try fetcher.fetch(url, to: file, maxBytes: maxBytes, unlessStill: validator)
             } catch SafeFetcher.Failure.cancelled {
                 throw Stop(reason: .cancelled)
             } catch let error as SafeFetcher.Failure {
@@ -667,6 +797,14 @@ final class WebsiteCrawler {
         self.adapter = adapter
         fetcher.hosts = siteHosts.union(adapter.assetHosts)
         staging.fingerprint = try WebsiteFingerprint(adding: adapter.volatilePatterns)
+    }
+
+    /// The files of the site: its own addresses and those of its platform.
+    private func isOwn(_ url: WebsiteURL) -> Bool { fetcher.hosts.contains(url.authority) }
+
+    /// What to repeat to the server at the next crawl.
+    private func remember(_ url: WebsiteURL, _ contentType: String, _ validator: WebsiteValidator?, as path: String) {
+        staging.progress.known[url.absolute] = validator.map { .init(path: path, contentType: contentType, validator: $0) }
     }
 
     private func fail(_ url: WebsiteURL, _ reason: String) {

@@ -19,6 +19,7 @@ struct WebsiteProgress: Codable, Equatable {
     var retryAt: Date?
     var pages: [String: WebsitePage] = [:]
     var assets: [String: WebsiteAsset] = [:]
+    var known: [String: WebsiteManifest.Known] = [:]
     /// The crawl is over; only the exchange is missing (a Mac backup was running).
     var readyToSwap = false
     /// Too few pages: kept for inspection, replaced by the next crawl unless accepted.
@@ -178,11 +179,43 @@ final class WebsiteStaging {
     func carry(_ path: String) throws -> Bool {
         guard WebsiteLayout.isAllowed(path) else { throw WebsiteArchiveError.invalidPath(path) }
         if WebsiteTree.regularFileSize(archive.staging.appendingPathComponent(path).path) != nil { return true }
-        let source = archive.current.appendingPathComponent(path).path
-        guard let expected = currentManifest?.files[path], WebsiteTree.regularFileSize(source) == expected.size,
-              try WebsiteHash.hex(fileAt: source) == expected.sha256 else { return false }
-        try link(source, as: path)
+        guard try isIntact(path) else { return false }
+        try link(archive.current.appendingPathComponent(path).path, as: path)
         return true
+    }
+
+    private func isIntact(_ path: String) throws -> Bool {
+        let source = archive.current.appendingPathComponent(path).path
+        guard let expected = currentManifest?.files[path], WebsiteTree.regularFileSize(source) == expected.size else { return false }
+        return try WebsiteHash.hex(fileAt: source) == expected.sha256
+    }
+
+    /// The version of this address in the last copy, if its file can be reused as it is.
+    func known(_ url: String) throws -> WebsiteManifest.Known? {
+        guard let known = currentManifest?.known?[url], WebsiteLayout.isAllowed(known.path), try isIntact(known.path) else { return nil }
+        return known
+    }
+
+    func readCurrent(_ path: String) throws -> Data {
+        guard WebsiteLayout.isAllowed(path) else { throw WebsiteArchiveError.invalidPath(path) }
+        return try Data(contentsOf: archive.current.appendingPathComponent(path))
+    }
+
+    /// The staged file is the very file of the last copy.
+    func isCarried(_ path: String) -> Bool {
+        var old = stat(), new = stat()
+        return lstat(archive.current.appendingPathComponent(path).path, &old) == 0
+            && lstat(archive.staging.appendingPathComponent(path).path, &new) == 0 && old.st_ino == new.st_ino
+    }
+
+    /// Reuses a file the server says has not changed.
+    func reuseAsset(at path: String, url: String, use: WebsiteAsset.Use) throws -> WebsiteAsset? {
+        guard let name = path.split(separator: "/").last, let old = currentAssets[String(name.prefix(64))], old.path == path, try carry(path) else { return nil }
+        var asset = progress.assets[old.sha256] ?? old
+        if progress.assets[old.sha256] == nil { (asset.urls, asset.uses) = ([], []) }
+        asset.add(urls: [url], uses: [use])
+        progress.assets[old.sha256] = asset
+        return asset
     }
 
     /// Reuses a whole page of the last copy: files, index entry and the assets it uses.
@@ -210,15 +243,19 @@ final class WebsiteStaging {
 
     // MARK: - Finishing
 
-    /// Checks the crawl and puts it in place of the last copy. Whatever goes wrong, `current/`
-    /// stays as it was and the crawl can be finished later: this can be called again.
-    func finish(adapter: String, toolVersion: String, complete: Bool = true, acceptDrop: Bool = false,
-                gate: WebsiteSwapGate = WebsiteSwapGate()) throws -> Outcome {
-        guard !isFinished else { throw WebsiteArchiveError.finished }
-        // Not reached this time (an error, a page limit) is not "gone from the site".
+    /// Not reached this time (an error, a page limit) is not "gone from the site".
+    func carryUnreached() throws {
         for url in progress.failures.map(\.url) + progress.queue {
             if let id = WebsiteURL(url)?.id, progress.pages[id]?.status != .ok { try carryPage(id) }
         }
+    }
+
+    /// Checks the crawl and puts it in place of the last copy. Whatever goes wrong, `current/`
+    /// stays as it was and the crawl can be finished later: this can be called again.
+    func finish(adapter: String, toolVersion: String, complete: Bool = true, acceptDrop: Bool = false,
+                robots: WebsiteManifest.Robots? = nil, gate: WebsiteSwapGate = WebsiteSwapGate()) throws -> Outcome {
+        guard !isFinished else { throw WebsiteArchiveError.finished }
+        try carryUnreached()
         let found = progress.pages.values.filter { $0.status == .ok }.count
         guard found > 0 else { throw WebsiteArchiveError.noPages }
         let previous = max(currentPages.values.filter { $0.status == .ok }.count, currentManifest?.pages ?? 0)
@@ -230,7 +267,7 @@ final class WebsiteStaging {
         }
         progress.refusedDrop = nil
 
-        let manifest = try prepare(adapter: adapter, toolVersion: toolVersion, complete: complete)
+        let manifest = try prepare(adapter: adapter, toolVersion: toolVersion, complete: complete, robots: robots)
         progress.readyToSwap = true
         try saveProgress()
         var waited: TimeInterval = 0
@@ -245,7 +282,8 @@ final class WebsiteStaging {
         return .swapped(manifest)
     }
 
-    private func prepare(adapter: String, toolVersion: String, complete: Bool) throws -> WebsiteManifest {
+    private func prepare(adapter: String, toolVersion: String, complete: Bool,
+                         robots: WebsiteManifest.Robots?) throws -> WebsiteManifest {
         var pages = progress.pages
         var assets = progress.assets
         try keepRemovedPages(pages: &pages, assets: &assets)
@@ -264,11 +302,15 @@ final class WebsiteStaging {
             guard let file = files[asset.path] else { throw WebsiteArchiveError.missingFile(asset.path) }
             guard file.sha256 == asset.sha256, file.size == asset.size else { throw WebsiteArchiveError.damagedAsset(asset.path) }
         }
+        // A version stays true as long as its file is the same, even if this crawl did not ask for it.
+        let old = (currentManifest?.known ?? [:]).filter { files[$0.value.path] == currentManifest?.files[$0.value.path] }
+        let known = progress.known.merging(old) { new, _ in new }.filter { files[$0.value.path] != nil }
         let manifest = WebsiteManifest(
             siteID: archive.siteID, siteURL: progress.siteURL, generation: progress.generation,
             startedAt: progress.startedAt, finishedAt: now(), adapter: adapter, toolVersion: toolVersion, complete: complete,
             pages: pages.values.filter { $0.status == .ok }.count,
-            removedPages: pages.values.filter { $0.status == .removed }.count, assets: assets.count, files: files)
+            removedPages: pages.values.filter { $0.status == .removed }.count, assets: assets.count, robots: robots, files: files,
+            known: known.isEmpty ? nil : known)
         try replace(WebsiteLayout.manifest, with: WebsiteJSON.encode(manifest))
         return manifest
     }

@@ -5,7 +5,7 @@ final class WebsiteCrawlerTests {
     // MARK: - Helpers
 
     /// A mock site, an archive in a temporary folder and a clock that never really waits.
-    private final class Bench {
+    final class Bench {
         let server: MockSiteServer
         let clock = MockClock()
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("mb4d-crawl-\(UUID().uuidString)")
@@ -16,6 +16,7 @@ final class WebsiteCrawlerTests {
         var adapters: [WebsiteAdapter] = []
         var limits = SafeFetcher.Limits()
         var rate = 1.0
+        var robots = WebsiteRobotsPolicy.respect
         /// Stops the crawl before this request.
         var stopAfter = Int.max
 
@@ -38,7 +39,7 @@ final class WebsiteCrawlerTests {
 
         @discardableResult
         func crawl(_ options: WebsiteCrawler.Options = .init()) throws -> WebsiteCrawlReport {
-            let site = try WebsiteConfig(name: "test", url: "https://example.com", rate: rate).site()
+            let site = try WebsiteConfig(name: "test", url: "https://example.com", rate: rate, robots: robots.rawValue).site()
             return try WebsiteCrawler.run(site, archive: archive, options: options, environment: .init(
                 adapters: adapters, boundary: boundary, limits: limits,
                 gate: WebsiteSwapGate(backupIsRunning: { false }, wait: { _ in }),
@@ -71,6 +72,16 @@ final class WebsiteCrawlerTests {
             }
             return page
         }
+        /// Which file each one is, and its date.
+        func identities() throws -> [String: [Int]] {
+            var result: [String: [Int]] = [:]
+            for path in try WebsiteTree.paths(in: archive.current) {
+                var info = stat()
+                guard lstat(archive.current.path + "/" + path, &info) == 0 else { throw TestFailure.failed("lstat \(path)") }
+                result[path] = [Int(info.st_ino), info.st_mtimespec.tv_sec, info.st_mtimespec.tv_nsec]
+            }
+            return result
+        }
         func count(_ address: String) -> Int { server.asked.filter { $0 == address }.count }
 
         /// Home → /1 … /n, each with one image of its own.
@@ -83,7 +94,7 @@ final class WebsiteCrawlerTests {
         }
     }
 
-    private func withBench(_ body: (Bench) throws -> Void) throws {
+    func withBench(_ body: (Bench) throws -> Void) throws {
         let bench = try Bench()
         defer { bench.close() }
         try body(bench)
@@ -313,24 +324,15 @@ final class WebsiteCrawlerTests {
                 visit += 1
                 return .html("<script nonce=\"n\(visit)\"></script><img src=/2.png><a href=/gone>x</a>")
             }
-            func identities() throws -> [String: [Int]] {
-                var result: [String: [Int]] = [:]
-                for path in try WebsiteTree.paths(in: bench.archive.current) {
-                    var info = stat()
-                    guard lstat(bench.archive.current.path + "/" + path, &info) == 0 else { throw TestFailure.failed("lstat \(path)") }
-                    result[path] = [Int(info.st_ino), info.st_mtimespec.tv_sec, info.st_mtimespec.tv_nsec]
-                }
-                return result
-            }
             try bench.complete()
-            var before = try identities()
+            var before = try bench.identities()
             usleep(20_000)
             try bench.complete()
-            var after = try identities()
+            var after = try bench.identities()
             try expectEqual(visit, 2, "the site was read again")
             try expect(before.removeValue(forKey: "manifest.json") != after.removeValue(forKey: "manifest.json"), "a new manifest")
             try expectEqual(after, before, "every other file is the same file")
-            try expectEqual(after.count, 5 * 2 + 4 + 5, "all of them compared")
+            try expectEqual(after.count, 5 * 2 + 4 + 5 + 4, "all of them compared")
         }
     }
 
@@ -560,8 +562,8 @@ final class WebsiteCrawlerTests {
         let volatilePatterns = [#"rendered at (\d+)"#]
         func recognises(_ html: WebsiteHTML, page: WebsiteURL) -> Bool { html.tags.contains { $0["content"] == "Platform" } }
         func extraFiles(for page: WebsiteURL) -> [String: WebsiteURL] { ["raw.json.txt": page.resolve("?format=data")!] }
-        func normalize(_ page: inout WebsitePageDetails, html: WebsiteHTML, extras: [String: Data]) {
-            page.unknown = extras["raw.json.txt"] == nil ? ["data"] : []
+        func normalize(_ page: inout WebsitePageDetails, source: WebsitePageSource) {
+            page.unknown = source.missing["raw.json.txt"].map { [.init(field: "data", reason: $0)] } ?? []
         }
     }
 
@@ -597,7 +599,7 @@ final class WebsiteCrawlerTests {
             try expectEqual(refused, ["https://cdn.example.org/hop", "https://inside.example.org/router"], "a redirect to a private address too")
             try expectEqual(try bench.details("/").embeds, ["https://tracker.example.net/p.gif"], "recorded only")
             try expectEqual(try bench.details("/bad").warnings, ["raw.json.txt non è JSON valido"], "broken data is kept and reported")
-            try expectEqual(try bench.details("/none").unknown, ["data"], "missing data is said")
+            try expectEqual(try bench.details("/none").unknown, [.init(field: "data", reason: .unavailable)], "missing data is said")
 
             let page = bench.archive.current.appendingPathComponent(WebsiteLayout.page(WebsiteURL("https://example.com/")!.id, "raw.html.txt"))
             let before = try Data(contentsOf: page)
