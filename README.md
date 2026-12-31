@@ -283,12 +283,13 @@ the space of its content and keeps hard links, so snapshots work exactly as on a
 
 New copies in the encrypted store are compressed by the file system itself, like
 `ditto --hfsCompression`: they take less space and still open as normal files, with the same size,
-date and contents. A restore gives back ordinary files. If a file cannot be compressed, its plain copy stays.
+date and contents. A restore gives back ordinary files. If a file cannot be compressed, it is copied as usual.
 
 - On by default for encrypted backups. `[performance] compress = false` turns it off;
   `compress = true` also turns it on for a plain APFS disk. ExFAT disks are never compressed.
 - Only new and changed files over 8 KB; photos, videos and archives are left as they are.
-- It saves space, not writing: each file is copied first and compressed afterwards.
+- It saves traffic to a NAS too: files are compressed while they are read, so only the compressed data is
+  written. The original is only read; if it changes meanwhile, the usual copy is made.
 - `measure-compression <folder>` shows what it would gain on your files. Design and measurements:
   [docs/COMPRESSION.md](docs/COMPRESSION.md).
 
@@ -303,7 +304,8 @@ MacBackup4Dev perf            # the last 10 complete backups, one row each
 MacBackup4Dev perf --last 30
 ```
 
-Each row shows the destination, files, data copied, MB/s, the share of the copy work spent compressing
+Each row shows the destination, files, data copied, MB/s, the share of the copy work spent on files
+to compress (reading and writing included)
 and the seconds of every phase. Older backups show `-` where nothing was measured. Closing the store
 happens after its last write, so the next backup records it.
 

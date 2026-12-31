@@ -135,15 +135,15 @@ enum CompressionMeasure {
             let start = PhaseClock.now()
             do { try HardLinker.copyFile(from: source, to: target) } catch { continue }
             defer { unlink(target) }
-            let copied = PhaseClock.now()
-            one.copySeconds = copied - start
+            one.copySeconds = PhaseClock.now() - start
             one.plain = (size + 4_095) / 4_096 * 4_096
             one.stored = one.plain
             unlink(target)
+            let attempted = PhaseClock.now()
             do {
                 if let saved = try FileCompression.copy(from: source, to: target) { one.compressed = 1; one.stored = saved.storedBytes }
             } catch { one.failures = 1 }
-            one.compressSeconds = PhaseClock.now() - copied
+            one.compressSeconds = PhaseClock.now() - attempted
             let group = sizeClasses.firstIndex { size < $0.below } ?? sizeClasses.count - 1
             let ext = (name as NSString).pathExtension.lowercased()
             add(one, to: &total)

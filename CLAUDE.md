@@ -119,10 +119,14 @@ let flags = copyfile_flags_t(UInt32(0x0F))
   causes an extra dump. + `pg_current_wal_lsn()` (cluster-wide, covers lagging counters;
   conservative: any cluster write forces a dump). `track_counts` off or a standby → no reuse. A reused
   record has `reused: true` and `SpaceBudget.added` does not count it as growth. Any failure → no reuse. Never use a clone flag for it.
-- **Compression of new copies:** `FileCompression` (decmpfs, LZFSE types 11/12; numbers in
-  `docs/COMPRESSION.md`) runs only on a fresh copy inside the running snapshot, never on a source and
-  never on a file with other links. The twin is verified by reading it back, gets the exact dates, then is
-  renamed over the plain copy; any failure keeps the plain copy and never makes a snapshot incomplete.
+- **Compression of new copies:** `FileCompression.copy` (decmpfs, LZFSE types 11/12; numbers in
+  `docs/COMPRESSION.md`) compresses straight from the source, opened read-only, into a temporary file of
+  the running snapshot, applications included. Never copy first and compress afterwards: on a NAS that
+  wrote 2-5x more. The file is verified by reading it back (SHA-256 of what was read), gets the
+  attributes `copyfile` would leave and the exact dates, is dropped if the source's size, mtime or ctime
+  moved, then is renamed with `RENAME_EXCL`; the ACL goes on last (a "deny delete" entry blocks rename and
+  unlink). Nil or an error leaves nothing behind and means the usual `copyfile`: never an incomplete
+  snapshot. `SF_DATALESS` and already compressed sources are left to that path.
   Size and mtime must stay identical or the next backup copies everything again. Default on only with
   an encrypted store (`performance.compress` nil = that default; do not write it unless chosen).
   `bytesCopied` stays logical; `SpaceBudget.added` subtracts what compression saved.
