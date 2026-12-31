@@ -279,6 +279,76 @@ the space of its content and keeps hard links, so snapshots work exactly as on a
 - The password never passes through the app: macOS keeps it and hands it to its own network
   authentication; nothing goes in command arguments.
 
+### Public websites ("Siti web")
+
+Optional, off until you add a site. It keeps a full, read-only copy of a public website, with enough
+structure for a person or an AI agent to rebuild a page, a section or all of it later, even if the
+original is gone. Works on any site; Squarespace sites give richer data.
+
+**How it reads a site.** Only `GET` and `HEAD`, only public pages: no login, no cookies, no forms, never
+`/config` or `/api`. One request at a time, about one per second (never more than two), `robots.txt`
+respected, long waits when the site asks for them. Copies run in a process of their own: they never delay,
+block or fail a Mac backup. After its first complete copy a site is saved by the Mac backup like any
+folder: history, encryption and NAS come with it.
+
+**What a public copy cannot have:** panel settings, hand-written CSS, which field a script was put in,
+drafts, password-protected pages, most block settings, who receives the forms, form responses, domains
+and permissions. The app says so and never calls the copy complete for them.
+
+| Command | Description |
+|---------|-------------|
+| `website add <url> [--name NAME]` | Add a site; nobody is contacted |
+| `website list` / `website remove NAME [--delete-archive --yes]` | Configured sites / remove one; the copy stays unless asked |
+| `website backup [NAME] [--resume \| --restart] [--rate N] [--only PATH] [--max-pages N] [--no-screenshots]` | Copy now; an interrupted copy goes on |
+| `website status [NAME]` / `website verify [NAME] [--snapshot S]` | Last copy and warnings / check every file against the list |
+| `website accept-drop NAME` | Accept a copy with many fewer pages |
+| `website diff NAME --from S --to S` | Pages changed between two snapshots |
+| `website schedule on\|off\|show` | Automatic copies, on wall power only |
+| `website import-panel <folder> --site NAME [--confirm-unencrypted]` | Add panel settings collected by hand |
+| `website export [NAME] [--page PATH \| --section PATH \| --all] [--snapshot S] [--wxr] --to DIR` | Folder to rebuild from |
+| `website preview [NAME] [--snapshot S]` | Browse the copy offline; Ctrl-C closes it |
+
+**Panel kit.** What only the control panel has can be collected by hand in a folder and imported. Every
+part is optional; each one is shown as captured, partial, missing or older than 90 days:
+
+```
+panel-kit/
+  manifest.json        date and state of each section
+  site-settings.json   language, time zone, SEO, social, cookies
+  design/              custom CSS, styles, screenshots
+  code-injection/      header, footer, per page
+  pages/               per-page settings, hidden and draft pages
+  forms.json           fields, storage, notification address; no responses
+  redirects.txt        URL mappings
+  domains.json         domains and DNS records
+  integrations.json    connected services, names only
+  exports/             official exports, e.g. XML
+```
+
+Passwords, tokens and keys are taken out and listed in `REENTER.md`; form responses are refused. The
+search is automatic and can miss something, above all in pictures: look at the kit yourself. An
+unencrypted Mac backup needs an explicit yes.
+
+**Rebuild export.** `website export`, or *Esporta per ricostruire…*, writes a self-contained folder and
+never contacts the site. It never writes over an existing folder.
+
+- `REBUILD.md`: in which order to rebuild, with checkpoints; nothing is published without a person's yes.
+- `GAPS.md`: everything the copy does not know. Nothing is guessed.
+- `site.json`: public settings, menus, redirects, code found, pages and files.
+- `pages/<name>/`: the page as data, HTML (without scripts), Markdown, screenshots, and `acceptance.json`,
+  what the rebuilt page must have.
+- `assets/`: only the files those pages use, with readable names. `panel/`: the imported settings, if any;
+  do not publish it.
+- `--wxr` adds `wordpress-EXPERIMENTAL.xml`, the blog posts as WordPress drafts. **Experimental.**
+
+**Preview.** `website preview`, or *Anteprima*, serves the copy on `127.0.0.1` only. No script runs, not
+even the site's own, so menus and galleries driven by scripts stay still. A link to another site leaves
+the copy.
+
+**Limits.** Content drawn by scripts or served by others (videos, maps, donation widgets) is recorded as
+an address, not saved. Screenshots are taken with the network blocked and may miss it too. Fonts and
+pictures may have licences of their own: check them before using them elsewhere.
+
 ### A new Mac with another user name
 
 Configuration files often contain the old home written in full (`/Users/olduser/...`:
@@ -880,8 +950,10 @@ Sources/
 │   ├── ConfigManager.swift     # TOML config ([source], [databases], [coverage], [topics], …)
 │   ├── ConfigDiscovery.swift   # Auto-discovery of dev tool paths
 │   └── ScheduleManager.swift   # LaunchAgent bootstrap/bootout
+├── Website/                    # "Siti web": crawler, archive, screenshots, panel kit, export, preview
 ├── CLI/
 │   ├── CLIHandler.swift        # Subcommands
+│   ├── CLIWebsite.swift        # website commands
 │   ├── CLIRestore.swift        # 3.0 restore/coverage commands
 │   ├── CLIRender.swift         # render-menu (debug)
 │   └── CLIMeasure.swift        # measure-menu (debug)

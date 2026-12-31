@@ -433,3 +433,23 @@ No merge, tag or release without Roberto's explicit OK.
 - **Limits of the search**: a password in the middle of a sentence, a column of passwords in a CSV, and everything a picture shows are not
   recognised. The command and `REENTER.md` say that pictures are not checked. Names of people without an address may pass outside `forms.json`.
 - Measured: 11 seconds for a 16 MB export (limit 64 MB). The layout of real kits and exports is still to be tried.
+
+## Implementation notes (stage 8)
+
+- `WebsiteCopy` reads a finished copy (on this Mac or in a snapshot), checking every file against the manifest. `WebsiteExport` writes
+  the folder, `WebsiteGaps` holds `GAPS.md` and `REBUILD.md`, `WebsiteWordPress` the WXR file, `WebsitePreview` the server.
+  `WebsitePageRewriter` came out of `WebsiteRenderCopy` and now serves pictures, export and preview.
+- **No script at all in the preview and in `page.html`**, not only the third-party ones: rule 5 allows downloaded code only in the isolated
+  renderer, and here it is the user's own browser. The code found is in `site.json`.
+- Without `--page`, `--section` or `--all` the whole site is exported. A section is what is under its address, plus the pages whose
+  `parent` leads there. `--page` also gives the last version of a page gone from the site.
+- `--to` must not exist or be empty, and its parent must exist. The folder is prepared beside it, readable only by the user, and renamed at the end.
+  Refused inside the archives and the backup destination.
+- `--snapshot` accepts only snapshots marked complete. If another crawl replaces the copy during an export, the export fails and says so.
+- A damaged file is left out and written in `GAPS.md`; so is a page, unless it is the only one asked for.
+- `acceptance.json` is about the page's own part (its blocks), not menus and footer. `text.plain` is there beside its hash: a hash
+  alone says that something differs, not what.
+- For a page or a section, only the panel sections a page depends on are exported (design, code, pages, forms); `GAPS.md` names the others.
+- WXR: every article is a draft, dates are in UTC, pictures keep the address of the site, embeds are left out.
+- The window starts both as `website …` processes. An app update waits for an export, not for a preview, which ends with the app (`--parent`).
+- Not tried: an import in a real WordPress; the export of a site of 1,600 pages (time and size); a rebuild by a fresh agent ("Done means").

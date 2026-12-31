@@ -47,10 +47,13 @@ Sources/
                 NetworkShare (NAS), DestinationMove
   Config/       ConfigManager, ConfigDiscovery, AutomaticCoverage, DevEnvironment (first-launch scan), ScheduleManager,
                 ScheduleRegistrationRefresher
-  CLI/          CLIHandler, CLIRestore (3.0 commands), PruneOptions
+  Website/      "Siti web" (docs/WEBSITE_BACKUP.md): SafeFetcher, WebsiteCrawler, SquarespaceAdapter, WebsiteArchive/
+                Staging/Layout, WebsiteRenderer/Screenshots, WebsitePageRewriter, WebsitePanelKit/Secrets,
+                WebsiteCopy (reading), WebsiteExport/Gaps/WordPress, WebsitePreview, WebsiteProcess/Overview/Agent
+  CLI/          CLIHandler, CLIRestore (3.0 commands), CLIWebsite, PruneOptions
   Diagnostics/  Log, ErrorReporter, DiskDiagnostics, FDACheck
   UI/           PopoverView, OnboardingView, EncryptionSetupView, LoginItemView, RestoreCenter, TreeView, AppUIState, ProgressBarView,
-                SnapshotPickerView, SnapshotBrowserView, DesignTokens, TreeWindowController, PopoverViewController,
+                SnapshotPickerView, SnapshotBrowserView, WebsitesView(+Model), DesignTokens, TreeWindowController, PopoverViewController,
                 DestinationView
 ```
 
@@ -387,6 +390,22 @@ let flags = copyfile_flags_t(UInt32(0x0F))
   inside the image and makes the close fail (found by the test, 2026-11-29).
 - **The coverage audit never suggests credentials, `_parked` folders, caches/profiles or
   databases inside a tool's hidden folder** (`CoverageAuditor.isNoise`).
+- **Website copies (`Sources/Website`, design and notes in docs/WEBSITE_BACKUP.md):** a crawl runs in a
+  process of its own (`website backup`), never inside `BackupEngine.run` or `prepareAndRun`; it never takes
+  or waits for `DestinationLock` and can never make a snapshot incomplete. `current/` becomes an ordinary
+  source after the first complete copy. Archive paths are hashes, never names from the site: a page at
+  `/downloads` would match `ExcludeFilter` and vanish from the backup (a test runs every path through it).
+  The crawl writes in `staging/` and takes the place of `current/` with one `RENAME_SWAP`, postponed while a
+  Mac backup runs. Every request goes through `SafeFetcher`: GET/HEAD only, no cookies, public addresses
+  only, never `/config` or `/api`, one at a time, robots.txt and 429 respected; never raise the pace.
+  Archived pages run scripts only in `WebsiteRenderer`, with the network blocked, WebRTC included (it gets
+  past content rules: keep `guardScript`). Everywhere else (`page.html` of an export, `WebsitePreview`) no
+  script at all: `WebsitePageRewriter` in `.reading` removes them and the policy forbids them. The preview
+  listens on 127.0.0.1 only, checks `Host`, never turns a request path into a file name, and ends with the
+  app that started it. Panel secrets are redacted at import, before anything is written; form responses are
+  refused. An export contacts nobody, checks every file against the manifest, never uses a clone, appears
+  with one rename, never over an existing folder, and writes what is unknown in `GAPS.md`: never a guess.
+  Tests use `MockSiteServer` and invented `example.com` sites only: no real site name anywhere in the repo.
 
 ## Known Critical Issues (from 2026-03-20 audit)
 
