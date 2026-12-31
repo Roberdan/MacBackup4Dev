@@ -57,6 +57,7 @@ enum CLIHandler {
             case "export-database": try runExportDatabase(subArgs: subArgs, configPath: configPath)
             case "undo": try runUndo(subArgs: subArgs)
             case "new-mac": try runNewMac(subArgs: subArgs, configPath: configPath)
+            case "website": try runWebsite(subArgs: subArgs, configPath: configPath, home: home)
             case "relaunch-test":
                 MainActor.assumeIsolated { relaunchTest() }
             case "render-restore":
@@ -139,6 +140,20 @@ enum CLIHandler {
                                         Ripristino guidato di un Mac nuovo
           new-mac --stage app [--apps <id>,<id> | --all-apps] [--yes]
                                         Ripristina le app salvate, senza sovrascrivere o avviarle
+
+        Siti web pubblici (sola lettura, senza credenziali):
+          website add <url> [--name NOME]       Aggiunge un sito, senza contattarlo
+          website list                          Siti configurati
+          website remove NOME [--delete-archive --yes]
+                                        Toglie il sito; la copia resta, se non si chiede di eliminarla
+          website backup [NOME] [--resume | --restart] [--rate N] [--only PERCORSO] [--max-pages N] [--scheduled]
+                                        Copia il sito (N richieste al secondo, al massimo 2)
+          website status [NOME]                 Ultima copia, avvisi, copia in corso
+          website verify [NOME] [--snapshot S]  Confronta i file con l'elenco della copia
+          website accept-drop NOME              Accetta una copia con molte pagine in meno
+          website diff NOME --from S --to S     Pagine cambiate fra due snapshot
+          website schedule on|off|show          Copia automatica (solo con l'alimentatore)
+
           version         Show version
           help            Show this help
         """)
@@ -439,7 +454,7 @@ enum CLIHandler {
     }
 
     /// Ctrl-C or SIGTERM: stop between two files instead of dying in the middle.
-    private static func stopOnSignals() -> (flag: StopFlag, sources: [DispatchSourceSignal]) {
+    static func stopOnSignals() -> (flag: StopFlag, sources: [DispatchSourceSignal]) {
         let flag = StopFlag()
         let sources = [SIGINT, SIGTERM].map { number -> DispatchSourceSignal in
             signal(number, SIG_IGN)
