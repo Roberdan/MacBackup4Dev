@@ -140,7 +140,7 @@ struct WebsiteURL: Hashable {
     private static let allowed = unreserved.union("!$&'()*+,;=:@/?".utf8)
 
     /// One spelling per byte: `%7e`, `%7E` and `~` are the same, `%2F` stays distinct from `/`.
-    private static func encode(_ text: Substring) -> String {
+    static func encode(_ text: Substring) -> String {
         let bytes = Array(text.utf8)
         var out = ""
         var index = 0
@@ -178,5 +178,45 @@ struct WebsiteURL: Hashable {
             }
         }
         return "/" + kept.joined(separator: "/")
+    }
+}
+
+extension WebsiteURL {
+    private var parts: (authority: Substring, rest: Substring) {
+        let start = absolute.range(of: "://")!.upperBound
+        let end = absolute[start...].firstIndex(of: "/")!
+        return (absolute[start..<end], absolute[end...])
+    }
+
+    /// The host, with the port when it is not the usual one.
+    var authority: String { String(parts.authority) }
+    var host: String { String(authority.prefix { $0 != ":" }) }
+    var pathAndQuery: String { String(parts.rest) }
+    var path: String { String(parts.rest.prefix { $0 != "?" }) }
+
+    /// The same address on https: nothing is ever asked in clear.
+    var secured: WebsiteURL {
+        absolute.hasPrefix("http://") ? WebsiteURL("https://" + absolute.dropFirst(7)) ?? self : self
+    }
+
+    /// An address as written in a page or in a redirect. Nil for `mailto:`, `javascript:`, `data:`…
+    func resolve(_ reference: String) -> WebsiteURL? {
+        var text = reference.trimmingCharacters(in: .whitespacesAndNewlines)
+        text.unicodeScalars.removeAll { $0 == "\n" || $0 == "\r" || $0 == "\t" }
+        text = String(text.prefix { $0 != "#" })
+        // Browsers read "\" as "/" before the query.
+        let question = text.firstIndex(of: "?") ?? text.endIndex
+        text = text[..<question].replacingOccurrences(of: "\\", with: "/") + text[question...]
+        guard let first = text.first else { return self }
+        if let colon = text.firstIndex(of: ":"), first.isASCII, first.isLetter,
+           text[..<colon].allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || "+-.".contains($0)) }) {
+            return WebsiteURL(text)
+        }
+        let scheme = absolute.prefix { $0 != ":" }
+        if text.hasPrefix("//") { return WebsiteURL("\(scheme):\(text)") }
+        let origin = "\(scheme)://\(authority)"
+        if first == "/" { return WebsiteURL(origin + text) }
+        if first == "?" { return WebsiteURL(origin + path + text) }
+        return WebsiteURL(origin + path[...path.lastIndex(of: "/")!] + text)
     }
 }
