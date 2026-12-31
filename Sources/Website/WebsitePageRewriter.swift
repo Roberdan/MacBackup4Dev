@@ -52,10 +52,10 @@ final class WebsitePageRewriter {
             cursor = inner.lowerBound
             switch tag.name {
             case "script" where use == .reading:
-                cursor = outer.upperBound
+                cursor = afterScript(node)
                 continue
             case "script":
-                if let src = tag["src"], try file(src) == nil { cursor = outer.upperBound; continue }
+                if let src = tag["src"], try file(src) == nil { cursor = afterScript(node); continue }
             case "style":
                 out += html.source(outer.lowerBound..<inner.lowerBound) + (try css(html.source(inner), base: base, isStyleSheet: false))
                 cursor = inner.upperBound
@@ -72,6 +72,14 @@ final class WebsitePageRewriter {
             out += try startTag(tag, node) ?? html.source(outer.lowerBound..<inner.lowerBound)
         }
         return out + html.source(cursor..<max(cursor, html.length))
+    }
+
+    /// The node of a script ends before its end tag.
+    private func afterScript(_ node: Int) -> Int {
+        let end = html.nodes[node].outer.upperBound
+        let next = html.source(end..<min(end + 256, html.length))
+        guard next.lowercased().hasPrefix("</script"), let close = next.firstIndex(of: ">") else { return end }
+        return end + next[...close].utf8.count
     }
 
     private static let addresses: Set<String> = ["src", "data-src", "data-image", "poster", "background"]
