@@ -121,16 +121,32 @@ final class WebsitePageRewriter {
             }
         }
         if tag.name == "img" || tag.name == "source" {
-            // What a script would do when the image comes into view.
-            func isPlaced(_ name: String) -> Bool { attributes[name].map(placed.contains) ?? false }
-            if !isPlaced("src"), isPlaced("data-src"), let lazy = attributes["data-src"] { attributes["src"] = lazy }
-            if attributes["srcset"]?.isEmpty != false { attributes["srcset"] = attributes["data-srcset"]?.isEmpty == false ? attributes["data-srcset"] : nil }
+            showLazyImage(tag, &attributes)
         }
         guard attributes != tag.attributes else { return nil }
         let list = attributes.sorted { $0.key < $1.key }.filter { !$0.key.contains(where: { "\"'<>=`".contains($0) }) }
         let written: [String] = list.map { " \($0.key)=\"\(Self.escape($0.value))\"" }
         return "<\(tag.name)\(written.joined())>"
     }
+
+    /// What a script would do when the image comes into view.
+    private func showLazyImage(_ tag: WebsiteHTML.Tag, _ attributes: inout [String: String]) {
+        func isPlaced(_ name: String) -> Bool { attributes[name].map(placed.contains) ?? false }
+        // A `src` beside `data-src` is only what fills the place meanwhile.
+        if isPlaced("data-src") { attributes["src"] = attributes["data-src"] }
+        else if !isPlaced("src"), isPlaced("data-image") { attributes["src"] = attributes["data-image"] }
+        if attributes["srcset"]?.isEmpty != false { attributes["srcset"] = attributes["data-srcset"]?.isEmpty == false ? attributes["data-srcset"] : nil }
+
+        // Style sheets keep the image transparent until the script says that it is there, and that script is
+        // often served by others.
+        guard tag.name == "img", ["data-src", "data-image", "data-srcset"].contains(where: { tag[$0] != nil }),
+              isPlaced("src") || attributes["srcset"] != nil else { return }
+        let classes = (tag["class"] ?? "").split(whereSeparator: \.isWhitespace).map(String.init)
+        attributes["class"] = (classes.filter { !Self.waiting.contains($0) && !Self.shown.contains($0) } + Self.shown).joined(separator: " ")
+    }
+    /// The names used by Squarespace and by the most common library, lazysizes.
+    private static let waiting: Set<String> = ["loading", "lazyload", "lazyloading"]
+    private static let shown = ["loaded", "lazyloaded"]
 
     private static func escape(_ text: String) -> String {
         [("&", "&amp;"), ("\"", "&quot;"), ("<", "&lt;"), (">", "&gt;")].reduce(text) { $0.replacingOccurrences(of: $1.0, with: $1.1) }
