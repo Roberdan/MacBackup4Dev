@@ -6,7 +6,7 @@ extension CLIHandler {
         var command = WebsiteCommand(config: config, home: home, destination: { try destination(configPath).1 })
         // Stop between two requests, with the progress saved, instead of dying in the middle. The other
         // commands keep the ordinary Ctrl-C.
-        let stop = ["backup", "accept-drop"].contains(subArgs.first) ? stopOnSignals() : (flag: StopFlag(), sources: [])
+        let stop = ["backup", "accept-drop", "export", "preview"].contains(subArgs.first) ? stopOnSignals() : (flag: StopFlag(), sources: [])
         defer { stop.sources.forEach { $0.cancel() } }
         command.environment.isCancelled = { stop.flag.cancelled }
         command.environment.gate = WebsiteSwapGate(
@@ -58,10 +58,10 @@ struct WebsiteCommand {
         case "diff": try diff(rest)
         case "schedule": try schedule(rest)
         case "import-panel": try importPanel(rest)
-        case let later? where ["preview", "export"].contains(later):
-            throw CLIHandler.err("«website \(later)» non è ancora disponibile in questa versione")
+        case "export": try export(rest)
+        case "preview": try preview(rest)
         default:
-            throw CLIHandler.err("Uso: website add|list|remove|backup|status|verify|accept-drop|diff|schedule|import-panel (vedi: help)")
+            throw CLIHandler.err("Uso: website add|list|remove|backup|status|verify|accept-drop|diff|schedule|import-panel|export|preview (vedi: help)")
         }
     }
 
@@ -568,6 +568,72 @@ struct WebsiteCommand {
         for page in difference.removed { say(CLIHandler.red("  - \(page)")) }
         for page in difference.changed { say(CLIHandler.yellow("  ~ \(page.url)") + "  (\(page.parts.joined(separator: ", ")))") }
         say("Pagine: \(difference.added.count) aggiunte, \(difference.removed.count) tolte, \(difference.changed.count) cambiate")
+    }
+
+    // MARK: - Reading a copy
+
+    /// The site named, or the only one there is.
+    private func oneSite(_ names: [String], in config: Config) throws -> WebsiteSite {
+        if let name = names.first { return try site(name, in: config) }
+        let sites = config.websiteSites().sites
+        guard sites.count == 1 else {
+            throw CLIHandler.err(sites.isEmpty ? "Nessun sito configurato (vedi: website add)" : "Ci sono \(sites.count) siti: indica il nome (vedi: website list)")
+        }
+        return sites[0]
+    }
+
+    /// The copy on this Mac, or the one inside a snapshot, which must be complete.
+    private func savedCopy(_ archive: WebsiteArchive, snapshot name: String?) throws -> URL {
+        guard let name else {
+            guard archive.currentManifest() != nil else {
+                throw CLIHandler.err("Su questo Mac non c'è una copia di questo sito. Se è in un backup: --snapshot NOME (vedi: snapshots)")
+            }
+            return archive.current
+        }
+        guard let found = SnapshotCatalog.list(at: try destination()).first(where: { $0.name == name }) else { throw CLIHandler.err("Snapshot non trovato: \(name)") }
+        guard found.state == .complete else { throw CLIHandler.err("Lo snapshot \(name) non è completo: scegline un altro (vedi: snapshots)") }
+        return try savedCopy(archive, in: found)
+    }
+
+    private func export(_ arguments: [String]) throws {
+        let usage = "export [NOME] [--page PERCORSO | --section PERCORSO | --all] [--snapshot S] [--wxr] --to CARTELLA"
+        let arguments = try Arguments(arguments, names: 0...1, valued: ["--page", "--section", "--snapshot", "--to"], switches: ["--all", "--wxr"], usage: usage)
+        let (page, section) = (arguments.values["--page"], arguments.values["--section"])
+        guard let target = arguments.values["--to"], !target.isEmpty,
+              [page != nil, section != nil, arguments.switches.contains("--all")].filter({ $0 }).count <= 1 else { throw CLIHandler.err("Uso: website \(usage)") }
+        let fresh = try freshConfig()
+        let site = try oneSite(arguments.names, in: fresh), archive = try archive(site), snapshot = arguments.values["--snapshot"]
+        let copy = try WebsiteCopy(savedCopy(archive, snapshot: snapshot))
+        var options = WebsiteExport.Options(scope: page.map { .page($0) } ?? section.map { .section($0) } ?? .all, snapshot: snapshot,
+                                            wordPress: arguments.switches.contains("--wxr"), now: environment.boundary.now(), version: environment.version)
+        options.isCancelled = environment.isCancelled
+        options.forbidden = [WebsiteArchive.root(home: home), URL(fileURLWithPath: fresh.destination.path)]
+        let folder = URL(fileURLWithPath: ConfigDiscovery.expand(target, home: home)).standardizedFileURL
+        let result = try WebsiteExport.write(copy, options, to: folder)
+        say(CLIHandler.green("\(site.name): esportazione pronta in \(folder.path)"))
+        say("  Pagine: \(result.pages) · File: \(result.files) · \(BackupEngine.formatBytes(UInt64(max(0, result.bytes))))")
+        if result.unread > 0 { say(CLIHandler.yellow("  Pagine rovinate nella copia, non esportate: \(result.unread)")) }
+        say("  Da dove cominciare: REBUILD.md. Che cosa manca: GAPS.md, \(result.gaps) voci")
+        if let posts = result.posts {
+            say(posts == 0 ? CLIHandler.yellow("  Nessun articolo riconosciuto: il file per WordPress non c'è") : "  Articoli per WordPress: \(posts), in \(WebsiteExport.wordPressFile) (sperimentale)")
+        }
+        if result.hasPanel { say(CLIHandler.yellow("  Contiene le impostazioni del pannello: non pubblicare la cartella «\(WebsiteLayout.panel)»")) }
+        say("  Il sito non è stato contattato")
+    }
+
+    /// Until Ctrl-C, or until the app that started it is gone: `--parent` is its process.
+    private func preview(_ arguments: [String]) throws {
+        let arguments = try Arguments(arguments, names: 0...1, valued: ["--snapshot", "--parent"], usage: "preview [NOME] [--snapshot S]")
+        let parent = arguments.values["--parent"].flatMap { Int32($0) }
+        let site = try oneSite(arguments.names, in: freshConfig())
+        let preview = try WebsitePreview(savedCopy(archive(site), snapshot: arguments.values["--snapshot"]))
+        try preview.start()
+        defer { preview.stop() }
+        say("\(CLIHandler.bold(site.name)): anteprima su \(preview.address.absoluteString)")
+        say("Solo su questo Mac, senza script e senza contattare il sito. Per chiuderla: Ctrl-C")
+        // The app reads the address from a pipe, which is not written at every line.
+        fflush(stdout)
+        while !environment.isCancelled(), parent.map({ getppid() == $0 }) ?? true { Thread.sleep(forTimeInterval: 0.2) }
     }
 
     // MARK: - Schedule

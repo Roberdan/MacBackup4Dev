@@ -161,6 +161,10 @@ enum CLIHandler {
           website import-panel <cartella> --site NOME [--confirm-unencrypted]
                                         Aggiunge alla copia le impostazioni del pannello raccolte a mano,
                                         senza password né risposte ai moduli
+          website export [NOME] [--page PERCORSO | --section PERCORSO | --all] [--snapshot S] [--wxr]
+                         --to CARTELLA  Prepara una cartella per ricostruire il sito, o una parte
+          website preview [NOME] [--snapshot S]
+                                        Mostra la copia nel browser, solo su questo Mac (Ctrl-C per chiudere)
 
           version         Show version
           help            Show this help
