@@ -436,6 +436,7 @@ final class WebsiteUITests {
             guard done.wait(timeout: .now() + 20) == .success, let value = result.value else { throw TestFailure.failed("never ended: \(script)") }
             return value
         }
+        let before = BackupEndTests.openDescriptors().all
         try expect(try run("echo fine; echo old >&2") == (0, "old"), "success")
         let failed = try run("printf '\\033[31mError\\033[0m: motivo\\n' >&2; exit 3")
         try expect(failed == (3, "motivo"), "only its own words, readable: \(failed)")
@@ -447,5 +448,11 @@ final class WebsiteUITests {
         }
         try expect(isAlone && killed.0 == -SIGKILL, "`stop` leaves other programs alone: \(killed)")
         try expectEqual(try String(contentsOf: logs.appendingPathComponent("website.log"), encoding: .utf8), "fine\n", "output is kept in the log")
+        do {
+            _ = try WebsiteProcess.run(logs.appendingPathComponent("absent"), [], logs: logs, said: { _ in }) { _, _ in }
+            throw TestFailure.failed("started a program that is not there")
+        } catch is CocoaError {}
+        // The app starts one at every copy and stays open for weeks.
+        try expectEqual(BackupEndTests.descriptors { $0.all <= before }.all, before, "the logs are closed on our side")
     }
 }

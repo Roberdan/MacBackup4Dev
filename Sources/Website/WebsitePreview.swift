@@ -21,6 +21,10 @@ final class WebsitePreview: @unchecked Sendable {
     private var copy: WebsiteCopy   // only on `queue`
     private var stamp: [Int]         // only on `queue`
     private var failure: String?     // only on `queue`
+    private var connections: [ObjectIdentifier: NWConnection] = [:]   // only on `queue`
+    private var isStopped = false    // only on `queue`
+    /// The listener and every connection, until the system has let go of them.
+    private let open = DispatchGroup()
     private var listener: NWListener?
     private(set) var port: UInt16 = 0
 
@@ -47,37 +51,59 @@ final class WebsitePreview: @unchecked Sendable {
         parameters.acceptLocalOnly = true
         let listener = try NWListener(using: parameters)
         let ready = DispatchSemaphore(value: 0)
-        listener.stateUpdateHandler = { [weak self] state in
+        listener.stateUpdateHandler = { [weak self, open] state in
             switch state {
             case .ready: ready.signal()
             case .failed(let error): self?.failure = error.localizedDescription; ready.signal()
+            case .cancelled: open.leave()
             default: break
             }
         }
         listener.newConnectionHandler = { [weak self] connection in
-            guard let self else { return connection.cancel() }
+            guard let self, !self.isStopped else { return connection.cancel() }
             self.accept(connection)
         }
+        open.enter()
         listener.start(queue: queue)
+        self.listener = listener
         guard ready.wait(timeout: .now() + 10) == .success, queue.sync(execute: { failure }) == nil, let port = listener.port?.rawValue, port > 0 else {
-            listener.cancel()
+            stop()
             throw CLIHandler.err("L'anteprima non è partita: \(queue.sync { failure } ?? "nessuna porta libera su 127.0.0.1")")
         }
-        self.listener = listener
         self.port = port
     }
 
+    /// Returns when nothing is open any more. Not to be called on `queue`.
     func stop() {
-        listener?.cancel()
-        listener = nil
+        guard let listener else { return }
+        self.listener = nil
+        listener.cancel()
+        queue.sync {
+            isStopped = true
+            for connection in connections.values { connection.cancel() }
+        }
+        if open.wait(timeout: .now() + 5) == .timedOut { Log.warn("Website: the preview did not close all its connections") }
     }
 
     // MARK: - Connection
 
     private func accept(_ connection: NWConnection) {
+        let id = ObjectIdentifier(connection)
+        connections[id] = connection
+        open.enter()
+        connection.stateUpdateHandler = { [weak self, weak connection, open] state in
+            switch state {
+            case .failed: connection?.cancel()
+            case .cancelled:
+                connection?.stateUpdateHandler = nil
+                self?.connections[id] = nil
+                open.leave()
+            default: break
+            }
+        }
         connection.start(queue: queue)
         // A browser opens connections it may never use.
-        queue.asyncAfter(deadline: .now() + 60) { connection.cancel() }
+        queue.asyncAfter(deadline: .now() + 60) { [weak connection] in connection?.cancel() }
         receive(connection, Data())
     }
 
@@ -104,10 +130,14 @@ final class WebsitePreview: @unchecked Sendable {
         var answer = first.count == 3 ? respond(first[0], first[1], headers) : Self.page(400, "Richiesta non valida")
         let length = answer.body.count
         if first[0] == "HEAD" { answer.body = Data() }
-        let all = ["Content-Type": answer.type, "Content-Length": "\(length)", "Connection": "close", "Cache-Control": "no-store",
-                   "Content-Security-Policy": Self.policy, "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer",
-                   "X-DNS-Prefetch-Control": "off", "Cross-Origin-Resource-Policy": "same-origin"].merging(answer.headers) { $1 }
-        let text = "HTTP/1.1 \(answer.status) \(answer.status < 400 ? "OK" : "No")\r\n" + all.sorted { $0.key < $1.key }.map { "\($0.key): \($0.value)\r\n" }.joined() + "\r\n"
+        let own: [String: String] = [
+            "Content-Type": answer.type, "Content-Length": "\(length)", "Connection": "close", "Cache-Control": "no-store",
+            "Content-Security-Policy": Self.policy, "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer",
+            "X-DNS-Prefetch-Control": "off", "Cross-Origin-Resource-Policy": "same-origin",
+        ]
+        let all: [String: String] = own.merging(answer.headers) { $1 }
+        let fields: [String] = all.sorted { $0.key < $1.key }.map { "\($0.key): \($0.value)\r\n" }
+        let text: String = "HTTP/1.1 \(answer.status) \(answer.status < 400 ? "OK" : "No")\r\n\(fields.joined())\r\n"
         return Data(text.utf8) + answer.body
     }
 

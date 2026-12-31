@@ -84,8 +84,12 @@ final class SafeFetcher {
         session = URLSession(configuration: settings, delegate: transfer, delegateQueue: nil)
     }
 
-    // The session keeps its delegate alive until told otherwise.
-    deinit { session.invalidateAndCancel() }
+    /// The session keeps its delegate alive until told otherwise. Its connections close on other threads:
+    /// waited for, so that nothing of a crawl is still open once it is over.
+    deinit {
+        session.invalidateAndCancel()
+        _ = transfer.ended.wait(timeout: .now() + 5)
+    }
 
     var isFull: Bool { received >= limits.siteBytes }
 
@@ -200,6 +204,8 @@ struct WebsiteValidator: Codable, Equatable {
 /// The answer being received. Written on the session's queue, read by the fetcher only after `finished`.
 private final class Transfer: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     let finished = DispatchSemaphore(value: 0)
+    /// The session is over.
+    let ended = DispatchSemaphore(value: 0)
     private(set) var response: HTTPURLResponse?
     private(set) var size: Int64 = 0
     private(set) var error: Error?
@@ -260,4 +266,6 @@ private final class Transfer: NSObject, URLSessionDataDelegate, @unchecked Senda
         self.error = error
         finished.signal()
     }
+
+    func urlSession(_ session: URLSession, didBecomeInvalidWithError error: Error?) { ended.signal() }
 }

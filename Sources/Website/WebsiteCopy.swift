@@ -83,9 +83,11 @@ struct WebsiteCopy {
         let input = open(try file(path).path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
         guard input >= 0 else { throw WebsiteArchiveError.system("open", errno) }
         let source = FileHandle(fileDescriptor: input, closeOnDealloc: true)
+        defer { try? source.close() }
         let output = open(target.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
         guard output >= 0 else { throw WebsiteArchiveError.system("open", errno) }
         let written = FileHandle(fileDescriptor: output, closeOnDealloc: true)
+        defer { try? written.close() }
         do {
             var digest = SHA256()
             while try autoreleasepool(invoking: {

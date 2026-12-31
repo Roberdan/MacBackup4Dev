@@ -147,6 +147,7 @@ struct WebsitePanelKit {
         let descriptor = open(root + "/" + entry.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
         guard descriptor >= 0 else { throw Refused(reason: "non si può leggere") }
         let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+        defer { try? handle.close() }
         var info = stat(), buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN))
         guard fstat(descriptor, &info) == 0, info.st_mode & S_IFMT == S_IFREG, fcntl(descriptor, F_GETPATH, &buffer) == 0 else {
             throw Refused(reason: "non si può leggere")

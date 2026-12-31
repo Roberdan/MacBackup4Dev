@@ -348,7 +348,7 @@ final class WebsiteScreenshotTests {
                 try Data(attack.utf8).write(to: index)
 
                 // A page left free, or the silence below would prove nothing.
-                try MainActor.assumeIsolated {
+                try MainActor.assumeIsolated { try autoreleasepool {
                     let configuration = WKWebViewConfiguration()
                     configuration.websiteDataStore = .nonPersistent()
                     let free = WKWebView(frame: CGRect(x: 0, y: 0, width: 400, height: 400), configuration: configuration)
@@ -361,7 +361,7 @@ final class WebsiteScreenshotTests {
                     }
                     free.stopLoading()
                     try expect(server.asked.contains("example.com/fetch") && sent > 0, "the attack works when nothing stops it: \(server.asked), \(sent) packets")
-                }
+                } }
                 RunLoop.main.run(until: Date().addingTimeInterval(1))
 
                 // As it is, then as the crawler prepares it: each defence must be enough without the others.
@@ -382,6 +382,20 @@ final class WebsiteScreenshotTests {
                     try expectEqual(server.asked, [], "requests from \(target.deletingLastPathComponent().lastPathComponent)")
                     try expectEqual(packets.count(), 0, "packets")
                 }
+            }
+        }
+    }
+
+    func test_aPictureLeavesNothingOpen() throws {
+        try withWebKit {
+            try withFolder { folder in
+                let index = folder.appendingPathComponent("index.html")
+                try Data("<!doctype html><body style='margin:0;height:2000px;background:#00f'>".utf8).write(to: index)
+                func shoot() throws { _ = try WebsiteRenderer(folder: folder).shoot(index, on: .desktop, isCancelled: { false }) }
+                try shoot()   // what WebKit and Metal open once and keep
+                let before = BackupEndTests.openDescriptors().all
+                try shoot()
+                try expectEqual(BackupEndTests.descriptors { $0.all <= before }.all, before, "open descriptors after a picture")
             }
         }
     }

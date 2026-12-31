@@ -28,6 +28,9 @@ final class MockSiteServer: @unchecked Sendable {
     private var routes: [String: (Request) -> Response] = [:]
     private var log: [Request] = []
     private var isStopped = false
+    private var clients: Set<Int32> = []
+    /// The threads that hold a socket.
+    private let running = DispatchGroup()
 
     init() throws {
         listener = socket(AF_INET, SOCK_STREAM, 0)
@@ -43,10 +46,19 @@ final class MockSiteServer: @unchecked Sendable {
         }
         guard isReady else { throw TestFailure.failed("mock server: \(String(cString: strerror(errno)))") }
         port = UInt16(bigEndian: address.sin_port)
-        Thread.detachNewThread { [self] in accept() }
+        running.enter()
+        Thread.detachNewThread { [self] in accept(); running.leave() }
     }
 
-    func stop() { lock.withLock { isStopped = true } }
+    /// Returns when every socket is closed. A browser opens connections and asks nothing: closed whenever it
+    /// liked, one of them changed the count of open descriptors in the middle of a later test.
+    func stop() {
+        lock.withLock {
+            isStopped = true
+            for client in clients { shutdown(client, SHUT_RDWR) }
+        }
+        precondition(running.wait(timeout: .now() + 30) == .success, "mock server: an answer never ended")
+    }
 
     /// `address` is "host/path?query".
     func on(_ address: String, _ answer: @escaping (Request) -> Response) { lock.withLock { routes[address] = answer } }
@@ -65,15 +77,18 @@ final class MockSiteServer: @unchecked Sendable {
         defer { close(listener) }
         while !lock.withLock({ isStopped }) {
             var wait = pollfd(fd: listener, events: Int16(POLLIN), revents: 0)
-            guard poll(&wait, 1, 50) > 0 else { continue }
+            guard poll(&wait, 1, 10) > 0 else { continue }
             let client = Darwin.accept(listener, nil, nil)
             guard client >= 0 else { continue }
-            Thread.detachNewThread { [self] in serve(client) }
+            guard lock.withLock({ if !isStopped { clients.insert(client) }; return !isStopped }) else { close(client); return }
+            running.enter()
+            Thread.detachNewThread { [self] in serve(client); running.leave() }
         }
     }
 
     private func serve(_ client: Int32) {
-        defer { close(client) }
+        // Under the lock: `stop` must not touch a number that already belongs to another file.
+        defer { lock.withLock { clients.remove(client); _ = close(client) } }
         var on: Int32 = 1
         setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
         var head = Data(), buffer = [UInt8](repeating: 0, count: 4096)

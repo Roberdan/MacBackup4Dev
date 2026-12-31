@@ -394,11 +394,14 @@ final class WebsiteExportTests {
         return (status, parts[0], parts.dropFirst().joined(separator: "\r\n\r\n"))
     }
 
-    private static func connect(_ address: String, _ port: UInt16) -> Int32? {
+    static func connect(_ address: String, _ port: UInt16) -> Int32? {
         let client = socket(AF_INET, SOCK_STREAM, 0)
         var on: Int32 = 1, wait = timeval(tv_sec: 10, tv_usec: 0)
         setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
         setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &wait, socklen_t(MemoryLayout<timeval>.size))
+        // An address of a VPN may swallow the attempt: over a minute each, otherwise.
+        var seconds: Int32 = 2
+        setsockopt(client, IPPROTO_TCP, TCP_CONNECTIONTIMEOUT, &seconds, socklen_t(MemoryLayout<Int32>.size))
         var name = sockaddr_in()
         name.sin_family = sa_family_t(AF_INET)
         name.sin_port = port.bigEndian
@@ -464,6 +467,28 @@ final class WebsiteExportTests {
             desk.bench.server.on("example.com/contact", .html("<main><p>Scrivi adesso</p></main>"))
             try desk.backup()
             try expectText(try ask(port, "/contact").body, "Scrivi adesso")
+        }
+    }
+
+    func test_previewLeavesNothingOpen() throws {
+        try withDesk { desk in
+            try desk.backup()
+            func show() throws -> Int32 {
+                let preview = try WebsitePreview(desk.archive.current)
+                try preview.start()
+                defer { preview.stop() }
+                try expectEqual(try ask(preview.port, "/").status, 200, "home")
+                // What a browser does: a connection it asks nothing on.
+                guard let idle = Self.connect("127.0.0.1", preview.port) else { throw TestFailure.failed("no answer") }
+                try expectEqual(try ask(preview.port, "/contact").status, 200, "so the preview has taken the one before too")
+                return idle
+            }
+            close(try show())   // what the system opens once and keeps
+            usleep(300_000)   // or leftovers of this first time would hide those of the second
+            let before = BackupEndTests.openDescriptors().all
+            let idle = try show()
+            defer { close(idle) }
+            try expectEqual(BackupEndTests.openDescriptors().all, before + 1, "only our end of the idle connection")
         }
     }
 

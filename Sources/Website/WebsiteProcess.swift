@@ -56,7 +56,11 @@ enum WebsiteProcess {
         process.arguments = arguments
         process.standardInput = FileHandle.nullDevice
         let pipe = said.map { _ in Pipe() }
+        // Ours are closed as soon as the child has its own: Foundation may keep these objects for good.
+        var ours: [FileHandle] = []
+        defer { for handle in ours { try? handle.close() } }
         if let pipe, let said {
+            ours.append(pipe.fileHandleForWriting)
             var text = Data()
             pipe.fileHandleForReading.readabilityHandler = { handle in
                 let data = handle.availableData
@@ -66,9 +70,15 @@ enum WebsiteProcess {
             }
             process.standardOutput = pipe
         } else {
-            process.standardOutput = try log(logs.appendingPathComponent("website.log"))
+            let output = try log(logs.appendingPathComponent("website.log"))
+            ours.append(output)
+            process.standardOutput = output
         }
-        process.standardError = try log(errors)
+        do {
+            let output = try log(errors)
+            ours.append(output)
+            process.standardError = output
+        }
         process.qualityOfService = .utility
         let start = WebsiteTree.regularFileSize(errors.path) ?? 0
         process.terminationHandler = { process in
@@ -82,8 +92,11 @@ enum WebsiteProcess {
             }
             ended(process.terminationReason == .uncaughtSignal ? -process.terminationStatus : process.terminationStatus, readable(text))
         }
-        try process.run()
-        try? pipe?.fileHandleForWriting.close()
+        do { try process.run() } catch {
+            pipe?.fileHandleForReading.readabilityHandler = nil
+            try? pipe?.fileHandleForReading.close()
+            throw error
+        }
         return process.processIdentifier
     }
 

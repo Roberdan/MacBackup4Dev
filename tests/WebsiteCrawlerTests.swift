@@ -323,6 +323,25 @@ final class WebsiteCrawlerTests {
         }
     }
 
+    func test_aCrawlLeavesNothingOpen() throws {
+        func crawl() throws -> Int32 {
+            let bench = try Bench()
+            defer { bench.close() }
+            bench.server.on("example.com/", .html("<a href='/a'>a</a>"))
+            bench.server.on("example.com/a", .html("a"))
+            // Another program's connection, open and silent, must not outlive the server either.
+            guard let idle = WebsiteExportTests.connect("127.0.0.1", bench.server.port) else { throw TestFailure.failed("no answer") }
+            try bench.complete()
+            return idle
+        }
+        close(try crawl())   // what the system opens once and keeps
+        usleep(300_000)   // or leftovers of this first time would hide those of the second
+        let before = BackupEndTests.openDescriptors().all
+        let idle = try crawl()
+        defer { close(idle) }
+        try expectEqual(BackupEndTests.openDescriptors().all, before + 1, "only our end of the idle connection")
+    }
+
     func test_unchangedSiteRewritesNothing() throws {
         try withBench { bench in
             bench.smallSite(4)
