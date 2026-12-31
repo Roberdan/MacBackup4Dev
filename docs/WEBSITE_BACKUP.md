@@ -360,3 +360,25 @@ No merge, tag or release without Roberto's explicit OK.
 - For stage 6: the app refreshes the registration of the backup job after an update, not yet the one of this job; and a
   weekly run skipped on battery waits a week (the Mac backup has a catch-up in the app). Nothing keeps the Mac awake
   during a crawl.
+
+## Implementation notes (stage 4)
+
+- `WebsiteRenderCopy` makes the temporary copy, `WebsiteRenderer` draws it, `WebsiteScreenshots` decides which pages need it.
+  The copy is in `.partial/` beside the trees: files are hard links to the archive, pages and style sheets are rewritten.
+- **WebRTC gets past content rules**: measured on macOS 27, a page sent UDP packets with every rule active. A script that runs
+  before the page, in every frame, takes `RTCPeerConnection` away. A Content-Security-Policy in the copy is a second barrier for
+  requests and forms. The test first shows that the same page does reach the server when nothing stops it.
+- Not measured: DNS lookups a script may cause by itself (`dns-prefetch`). The ones written in the page are taken out.
+- One screen at a time, and not one full-height picture: WebKit paints only the visible part of a page that is in no window, and a
+  view as tall as the page would stretch everything sized in `vh`. Fixed elements are drawn once, in the first screen.
+- No window also means no animation frames: `requestAnimationFrame` is played by a timer.
+- Videos and sounds are left out (`screenshots.media`), frames are empty boxes, a page over 30,000 px is cut (`screenshots.bottom`).
+- `page.json` has `screenshots` (hash of the page and its files, sizes, images not loaded, hosts left out); `unknown[]` has a
+  `screenshots.*` entry for each thing missing. A failed picture is a warning of the page and is tried again at the next crawl.
+- Three failed pages in a row: a blank page is tried; if it fails too, no more pictures in that crawl. The same under 5 GB free.
+- A changed page without a new picture (`--no-screenshots`, a failure) loses the old one: it would show something else.
+- The renderer needs the main thread and a graphical session. In the app, run the crawl as a separate `website backup` process.
+- WebKit keeps a small list of trackers from Apple in `~/Library/WebKit/<bundle id>/`. The tests give it a temporary home.
+- To check at the first live run: size of the pictures (PNG, two per page: they may weigh more than the site, and are not
+  in the 5 GB limit of the crawl), time per page, and pages whose content is inside an element that scrolls by itself (only
+  the first screen is drawn).
