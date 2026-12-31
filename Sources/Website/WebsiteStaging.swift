@@ -109,7 +109,7 @@ final class WebsiteStaging {
     func write(_ data: Data, to path: String) throws -> Change {
         guard !isFinished else { throw WebsiteArchiveError.finished }
         guard WebsiteLayout.isAllowed(path), path != WebsiteLayout.manifest, !path.hasPrefix("removed/"),
-              !path.hasPrefix("assets/") else { throw WebsiteArchiveError.invalidPath(path) }
+              !path.hasPrefix("assets/"), !WebsiteLayout.isPanel(path) else { throw WebsiteArchiveError.invalidPath(path) }
         let value = fingerprint.value(data, path: path)
         for (folder, isCurrent) in [(archive.current, true), (archive.staging, false)] {
             let file = folder.appendingPathComponent(path)
@@ -296,6 +296,7 @@ final class WebsiteStaging {
         var assets = progress.assets
         try keepRemovedPages(pages: &pages, assets: &assets)
         try dropUnlisted(pages: pages, assets: assets)
+        try carryPanel()
         try write(WebsiteJSON.encode(WebsiteIndex(pages: pages.values.sorted { ($0.url, $0.id) < ($1.url, $1.id) })),
                   to: WebsiteLayout.index)
         try write(WebsiteJSON.encode(WebsiteAssetList(assets: assets.values.sorted { $0.sha256 < $1.sha256 })),
@@ -359,6 +360,23 @@ final class WebsiteStaging {
             guard !uses.isEmpty else { continue }
             if try carry(old.path) { merge(old, uses: uses, into: &assets) }
             else { Log.error("Website \(archive.siteID): \(old.path), used by a removed page, is damaged or missing") }
+        }
+    }
+
+    /// The settings imported by hand follow the copy. Always the ones of now: an import may have come
+    /// while this crawl was suspended. A stray file in there never stops a crawl.
+    private func carryPanel() throws {
+        let staged = archive.staging.appendingPathComponent(WebsiteLayout.panel)
+        if FileManager.default.fileExists(atPath: staged.path) { try FileManager.default.removeItem(at: staged) }
+        let folder = archive.current.appendingPathComponent(WebsiteLayout.panel)
+        guard WebsitePanel.isFolder(folder.path) else { return }
+        for path in try WebsiteTree.paths(in: folder).map({ "\(WebsiteLayout.panel)/\($0)" }) {
+            let source = archive.current.appendingPathComponent(path).path
+            guard WebsiteLayout.isAllowed(path), WebsiteTree.regularFileSize(source) != nil else {
+                Log.warn("Website \(archive.siteID): unknown file left out of the panel settings")
+                continue
+            }
+            try link(source, as: path)
         }
     }
 

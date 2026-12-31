@@ -57,10 +57,11 @@ struct WebsiteCommand {
         case "accept-drop": try acceptDrop(rest)
         case "diff": try diff(rest)
         case "schedule": try schedule(rest)
-        case let later? where ["preview", "import-panel", "export"].contains(later):
+        case "import-panel": try importPanel(rest)
+        case let later? where ["preview", "export"].contains(later):
             throw CLIHandler.err("«website \(later)» non è ancora disponibile in questa versione")
         default:
-            throw CLIHandler.err("Uso: website add|list|remove|backup|status|verify|accept-drop|diff|schedule (vedi: help)")
+            throw CLIHandler.err("Uso: website add|list|remove|backup|status|verify|accept-drop|diff|schedule|import-panel (vedi: help)")
         }
     }
 
@@ -202,6 +203,7 @@ struct WebsiteCommand {
         guard arguments.switches.contains("--yes") else {
             say("Anteprima: verrebbero eliminati il sito «\(name)» e la sua copia in \(archive.folder.path)")
             say("  \(Self.lastCopy(archive.currentManifest()))")
+            if let panel = WebsitePanel.read(in: archive.current) { say("  Comprese le impostazioni del pannello, \(panel.summary)") }
             say("Le copie già negli snapshot del Mac restano. Aggiungi --yes per eliminare davvero.")
             return
         }
@@ -440,7 +442,52 @@ struct WebsiteCommand {
                 if manifest.complete { say("  Backup del Mac: \(describe(WebsiteProtection(archive, in: fresh, home: home), archive))") }
             }
             describeProgress(site, archive)
-            say("  Impostazioni del pannello: non importate")
+            describePanel(archive, in: fresh)
+        }
+    }
+
+    private func describePanel(_ archive: WebsiteArchive, in config: Config) {
+        guard let panel = WebsitePanel.read(in: archive.current) else {
+            let isDamaged = WebsitePanel.isFolder(archive.current.appendingPathComponent(WebsiteLayout.panel).path)
+            return say("  Impostazioni del pannello: " + (isDamaged ? CLIHandler.yellow("l'elenco è rovinato: importale di nuovo") : "non importate"))
+        }
+        let now = environment.boundary.now()
+        say("  Impostazioni del pannello: \(panel.summary)")
+        for section in panel.sections {
+            say("    - \(section.section.title): \(WebsitePanel.describe(section, now: now))"
+                + (section.notes.isEmpty ? "" : " (\(section.notes.joined(separator: "; ")))"))
+        }
+        if panel.toReenter > 0 { say("    Da reinserire: \(archive.current.path)/\(WebsiteLayout.panel)/\(WebsitePanel.reenter)") }
+        if !config.savesEncrypted { say(CLIHandler.yellow("    Il backup del Mac non è cifrato: chi ha il disco può leggerle")) }
+    }
+
+    // MARK: - Control panel
+
+    /// Reads a folder of this Mac: the site is not contacted.
+    private func importPanel(_ arguments: [String]) throws {
+        let usage = "import-panel <cartella> --site NOME [--confirm-unencrypted]"
+        let arguments = try Arguments(arguments, names: 1...1, valued: ["--site"], switches: ["--confirm-unencrypted"], usage: usage)
+        guard let name = arguments.values["--site"] else { throw CLIHandler.err("Uso: website \(usage)") }
+        let fresh = try freshConfig()
+        let archive = try archive(site(name, in: fresh))
+        let panel: WebsitePanel
+        do {
+            panel = try WebsitePanelKit.importKit(at: URL(fileURLWithPath: ConfigDiscovery.expand(arguments.names[0], home: home)), into: archive,
+                                                  isEncrypted: fresh.savesEncrypted, confirmed: arguments.switches.contains("--confirm-unencrypted"),
+                                                  now: environment.boundary.now(), backupIsRunning: environment.gate.backupIsRunning)
+        } catch WebsiteArchiveError.inUse {
+            throw CLIHandler.err("La copia di «\(name)» è in corso: aspetta che finisca, o sospendila, e riprova")
+        }
+        say(CLIHandler.green("\(CLIHandler.bold(name)): impostazioni del pannello importate"))
+        describePanel(archive, in: fresh)
+        if !panel.refused.isEmpty { list("File rifiutati", panel.refused.map { "\($0.file): \($0.reason)" }) }
+        if !panel.unknown.isEmpty { list("Non previsti dal kit, lasciati fuori", panel.unknown) }
+        if panel.pictures > 0 { say("  Immagini: \(panel.pictures). Non posso leggerle: controlla che non mostrino password o dati di persone") }
+        say("  La cartella del kit è rimasta com'era" + (panel.redactions.isEmpty ? "" : ", con i valori in chiaro: conservali al sicuro, poi eliminala"))
+        if archive.currentManifest()?.complete == true {
+            say("  Backup del Mac: \(describe(WebsiteProtection(archive, in: fresh, home: home), archive))")
+        } else {
+            say(CLIHandler.yellow("  Backup del Mac: entreranno con la prima copia completa del sito"))
         }
     }
 

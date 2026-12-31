@@ -84,6 +84,11 @@ extension CLIHandler {
         try environment.agent.install(.weekly)
         try save(names["www"]!, daysAgo: 2, pages: 1_412, files: 4_530, warnings: ["2 pagine con JSON illeggibile"], failures: 14)
         try draw("uno")
+        let kit = home.appendingPathComponent("kit")
+        try write(["title": "Example", "smtpPassword": "demo-1234"], kit, "site-settings.json")
+        try write(["date": "2020-01-31"], kit, "manifest.json")
+        _ = try WebsitePanelKit.importKit(at: kit, into: archive(names["www"]!), isEncrypted: true, confirmed: false, backupIsRunning: { false })
+        try draw("pannello")
         try draw("rimuovi") { $0.askToRemove("www") }
 
         try configure(["www", "blog", "shop", "docs"])

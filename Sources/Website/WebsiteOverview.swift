@@ -68,6 +68,11 @@ struct WebsiteOverview: Identifiable, Equatable {
     var owner: Int32?
     var retryAt: Date?
     var protection = WebsiteProtection.missing
+    /// The settings imported by hand, if any.
+    var panel: WebsitePanel?
+    var isPanelDamaged = false
+    /// The Mac backup goes to a disk anybody can read.
+    var isBackupPlain = false
     /// Why the last run started by the app failed.
     var lastError: String?
 
@@ -132,6 +137,13 @@ struct WebsiteOverview: Identifiable, Equatable {
         }
     }
 
+    /// Never "complete": nobody can check them against the site.
+    var panelText: String {
+        if let panel { return panel.summary.prefix(1).uppercased() + panel.summary.dropFirst() }
+        return isPanelDamaged ? "L'elenco è rovinato: importale di nuovo"
+            : "Non importate: non sono pubbliche. Si raccolgono a mano e si aggiungono dal Terminale con «website import-panel»"
+    }
+
     var canResume: Bool {
         guard !isRunning else { return false }
         switch activity {
@@ -169,6 +181,7 @@ final class WebsiteOverviewReader {
     private struct Stamp: Equatable { var inode: UInt64; var size: Int64; var seconds: Int; var nanoseconds: Int }
     private struct Progress { var activity: WebsiteOverview.Activity; var running: WebsiteOverview.Activity; var retryAt: Date? }
     private var copies: [String: (stamp: Stamp, value: WebsiteOverview.Copy?)] = [:]
+    private var panels: [String: (stamp: Stamp, value: WebsitePanel?)] = [:]
     private var crawls: [String: (stamp: Stamp, value: Progress?)] = [:]
 
     func read(_ config: Config, home: String, now: Date) -> [WebsiteOverview] {
@@ -187,6 +200,9 @@ final class WebsiteOverviewReader {
                     archive.currentManifest().map(Self.copy)
                 }
                 row.protection = WebsiteProtection(archive, in: config, home: home)
+                row.panel = cached(WebsitePanel.file(in: archive.current), &panels) { _ in WebsitePanel.read(in: archive.current) }
+                row.isPanelDamaged = row.panel == nil && WebsitePanel.isFolder(archive.current.appendingPathComponent(WebsiteLayout.panel).path)
+                row.isBackupPlain = !config.savesEncrypted
                 if let crawl = cached(archive.staging.appendingPathComponent(WebsiteLayout.progress), &crawls, { _ in
                     archive.savedProgress().map(Self.progress)
                 }) {

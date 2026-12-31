@@ -30,6 +30,12 @@ enum WebsiteLayout {
     static func page(_ id: String, _ file: String) -> String { "pages/\(id)/\(file)" }
     static func removedPage(_ id: String, on date: String, _ file: String) -> String { "removed/\(date)/pages/\(id)/\(file)" }
     static func asset(_ sha256: String, _ ext: String) -> String { "assets/\(sha256.prefix(2))/\(sha256).\(ext)" }
+    /// The settings imported by hand: beside the crawl, with a list of their own (`WebsitePanel`).
+    static let panel = "panel"
+    static func isPanel(_ path: String) -> Bool { path.hasPrefix(panel + "/") }
+    static func panelFile(_ original: String, _ ext: String) -> String {
+        "\(panel)/files/\(WebsiteHash.hex(Data(original.utf8)).prefix(32)).\(safeExtension(ext))"
+    }
     static func sitemap(_ url: WebsiteURL) -> String { "site/sitemap/\(url.id).xml.txt" }
     static func style(_ url: WebsiteURL) -> String { "site/styles/\(url.id).css.txt" }
 
@@ -43,6 +49,10 @@ enum WebsiteLayout {
             return ["sitemap", "styles"].contains(parts[1]) && parts[2].hasSuffix(suffix)
                 && isHex(String(parts[2].dropLast(suffix.count)), 32)
         case (3, "pages"): return isHex(parts[1], 32) && pageFiles.contains(parts[2])
+        case (2, panel): return [manifest, WebsitePanel.reenter].contains(parts[1])
+        case (3, panel):
+            let name = parts[2].split(separator: ".", omittingEmptySubsequences: false).map(String.init)
+            return parts[1] == "files" && name.count == 2 && isHex(name[0], 32) && assetExtensions.contains(name[1])
         case (3, "assets"):
             let name = parts[2].split(separator: ".", omittingEmptySubsequences: false).map(String.init)
             return name.count == 2 && isHex(name[0], 64) && parts[1] == name[0].prefix(2)
@@ -145,7 +155,7 @@ struct WebsiteManifest: Codable, Equatable {
     var removedPages: Int
     var assets: Int
     var robots: Robots?
-    /// Every file except this one.
+    /// Every file except this one and the settings of the panel.
     var files: [String: File]
     /// By address. Here and not in `index.json`: a server may change them with the content unchanged.
     var known: [String: Known]?
@@ -168,7 +178,7 @@ struct WebsiteManifest: Codable, Equatable {
         let found = try WebsiteTree.files(in: folder)
         var problems = found.keys.filter { files[$0] == nil }
         for (path, file) in files where found[path] != file { problems.append(path) }
-        return problems.sorted()
+        return (problems + (try WebsitePanel.problems(in: folder))).sorted()
     }
 }
 
@@ -189,11 +199,11 @@ enum WebsiteJSON {
 }
 
 enum WebsiteTree {
-    /// Every file of an archive with its hash, except the manifest and the progress file.
+    /// Every file of a crawl with its hash, except the manifest and the progress file.
     /// Refuses anything the layout does not know, links included.
     static func files(in folder: URL) throws -> [String: WebsiteManifest.File] {
         var files: [String: WebsiteManifest.File] = [:]
-        for path in try paths(in: folder) where path != WebsiteLayout.manifest && path != WebsiteLayout.progress {
+        for path in try paths(in: folder) where path != WebsiteLayout.manifest && path != WebsiteLayout.progress && !WebsiteLayout.isPanel(path) {
             let full = folder.path + "/" + path
             guard WebsiteLayout.isAllowed(path), let size = regularFileSize(full) else {
                 throw WebsiteArchiveError.unexpectedFile(path)

@@ -129,9 +129,7 @@ private struct WebsiteRow: View {
                     .fixedSize(horizontal: false, vertical: true)
             } else {
                 publicContent
-                state("Impostazioni del pannello", "slider.horizontal.3", .secondary) {
-                    Text("Non importate: non sono pubbliche. Potrai aggiungerle a mano in una prossima versione.").foregroundColor(.secondary)
-                }
+                panelSettings
             }
             if model.removing == site.name { removal } else { actions }
         }
@@ -182,6 +180,37 @@ private struct WebsiteRow: View {
         }
     }
 
+    private var panelSettings: some View {
+        state("Impostazioni del pannello", "slider.horizontal.3", .secondary) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(site.panelText).foregroundColor(site.isPanelDamaged ? .orange : site.panel == nil ? .secondary : .primary)
+                if let panel = site.panel {
+                    let now = Date()
+                    if site.isBackupPlain { Text("Il backup del Mac non è cifrato: chi ha il disco può leggerle").foregroundColor(.orange) }
+                    DisclosureGroup(panel.needsLook(now: now) ? "Sezioni: alcune da completare o aggiornare" : "Sezioni") {
+                        VStack(alignment: .leading, spacing: 2) {
+                            ForEach(panel.sections, id: \.section) { section in
+                                HStack(alignment: .firstTextBaseline) {
+                                    Text(section.section.title)
+                                    Spacer()
+                                    Text(WebsitePanel.describe(section, now: now))
+                                        .foregroundColor(section.status == .captured && !section.isOld(now: now) ? .secondary : .orange)
+                                }
+                                .help(section.notes.joined(separator: "; "))
+                                .accessibilityElement(children: .combine)
+                            }
+                            if panel.toReenter > 0 {
+                                Text("Password e chiavi non sono state copiate: l'elenco è in \(WebsitePanel.reenter), nella cartella «panel» della copia.")
+                            }
+                        }
+                        .font(.caption).frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .foregroundColor(.secondary)
+                }
+            }
+        }
+    }
+
     private var isSuspended: Bool {
         if case .paused(_, _, _, byUser: true) = site.activity { return true }
         return false
@@ -222,13 +251,13 @@ private struct WebsiteRow: View {
     }
 
     /// Also a copy left halfway takes space.
-    private var hasFiles: Bool { site.copy != nil || site.activity != .none }
+    private var hasFiles: Bool { site.copy != nil || site.panel != nil || site.activity != .none }
 
     private var removal: some View {
         VStack(alignment: .leading, spacing: 8) {
             Divider()
             Text("Tolgo «\(site.name)» dall'elenco e non lo copio più. "
-                 + (!hasFiles ? "" : model.deletesCopy ? "La copia sul Mac viene eliminata; quelle già nei backup restano." : "La copia resta sul Mac."))
+                 + (!hasFiles ? "" : model.deletesCopy ? "La copia sul Mac viene eliminata\(site.panel == nil ? "" : ", impostazioni del pannello comprese"); quelle già nei backup restano." : "La copia resta sul Mac."))
                 .font(.callout).fixedSize(horizontal: false, vertical: true)
             HStack {
                 if hasFiles { Toggle("Elimina anche la copia sul Mac", isOn: $model.deletesCopy) }

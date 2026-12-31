@@ -158,6 +158,9 @@ enum CLIHandler {
           website accept-drop NOME              Accetta una copia con molte pagine in meno
           website diff NOME --from S --to S     Pagine cambiate fra due snapshot
           website schedule on|off|show          Copia automatica (solo con l'alimentatore)
+          website import-panel <cartella> --site NOME [--confirm-unencrypted]
+                                        Aggiunge alla copia le impostazioni del pannello raccolte a mano,
+                                        senza password né risposte ai moduli
 
           version         Show version
           help            Show this help
