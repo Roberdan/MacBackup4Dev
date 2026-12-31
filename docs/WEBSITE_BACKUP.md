@@ -291,3 +291,27 @@ No merge, tag or release without Roberto's explicit OK.
 - A page drop over 5% can be accepted: `WebsiteStaging(acceptingRefused: true)` then
   `finish(acceptDrop: true)`. The CLI and the app need a command for it, or a site that really
   shrank would be refused at every crawl.
+
+## Implementation notes (stage 2)
+
+- `SafeFetcher` never follows a redirect: it returns it, and the crawler asks for the next hop as a
+  new request (same checks, pace and robots.txt). `Boundary` replaces the resolver, the connection
+  target and the clock; it cannot switch the checks off.
+- robots.txt is read again at every run, one per host (asset hosts included). If the site's own cannot
+  be read (timeout, 5xx) the crawl pauses; for an asset host, its files are reported as failures.
+- 503 with `Retry-After` counts as 429. A wait over one hour ends the run with progress saved.
+- Five network errors or 5xx in a row: the home page is asked; if it fails too, the crawl pauses and
+  those pages are not failures. Otherwise a page is retried once at the end of the queue.
+- A page of the last copy that nothing links any more is asked directly before being called removed.
+- `maxPages` counts every page address asked, whatever the answer; default 20,000. With `only` or a
+  limit, unvisited pages are carried over. `manifest.complete` is false only for a first copy cut short:
+  add `current/` to the Mac backup only when it is true. The 5 GB limit ends a crawl in the same way.
+- An interrupted whole crawl is not discarded for an `--only` one (`wholeCrawlInProgress`; `restart`
+  overrides). An interrupted `--only` crawl is discarded by a different request.
+- Progress is saved every 25 requests and at every stop: a kill repeats at most those.
+- A file that the server lost but a page still uses is carried over and listed in `failures`.
+- Third-party resources are in `embeds` of `page.json`.
+- Not done: gzip-compressed sitemaps (reported as damaged), conditional requests (`If-None-Match`): an
+  unchanged site is downloaded whole at each crawl, though nothing is rewritten.
+- To check before stage 3: whether the target's robots.txt disallows `?format=json`. If it does, the
+  crawler refuses those requests, as rule 4 demands, and the JSON of the adapter is not available.
