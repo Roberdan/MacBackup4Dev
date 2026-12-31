@@ -234,9 +234,10 @@ extension BackupEngine {
 
         // Fall back to a copy without clone flags.
         func copy() throws -> FileResult {
-            try HardLinker.copyFile(from: entry.absolutePath, to: destFile)
-            HardLinker.preserveModificationTime(at: destFile, mtime: entry.mtime)
-            compression?.apply(to: destFile)
+            if compression?.copy(from: entry.absolutePath, to: destFile) != true {
+                try HardLinker.copyFile(from: entry.absolutePath, to: destFile)
+                HardLinker.preserveModificationTime(at: destFile, mtime: entry.mtime)
+            }
             return .copied(bytes: entry.size)
         }
         do {

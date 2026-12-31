@@ -26,8 +26,8 @@ struct BackupRunOptions {
     var automaticallyIncluded: [String] = []
     /// Phases timed before the engine started (preparation, NAS connection).
     var earlierPhases: [BackupPhase: Double] = [:]
-    /// Tests replace the compression of a copy to make it fail.
-    var compressFile: StoreCompression.Compress = { try FileCompression.compress($0) }
+    /// Tests replace the compressed copy to make it fail or to change the source meanwhile.
+    var copyCompressed: StoreCompression.Copy = { try FileCompression.copy(from: $0, to: $1) }
     /// Explicit CLI confirmation, never saved as a preference or inherited by another run.
     var cleanupConfirmation: CleanupConfirmation? = nil
 }
@@ -216,8 +216,8 @@ enum BackupEngine {
         }
 
         let compressing = StoreCompression.isEnabled(config)
-        let compression = compressing ? StoreCompression(compress: options.compressFile) : nil
-        let applicationCompression = compressing ? StoreCompression(compress: options.compressFile) : nil
+        let compression = compressing ? StoreCompression(copy: options.copyCompressed) : nil
+        let applicationCompression = compressing ? StoreCompression(copy: options.copyCompressed) : nil
         Log.info("Compression of new copies: \(compressing ? "on" : "off")")
 
         let latestBackup = findLatestBackup(at: destURL)
@@ -515,8 +515,7 @@ enum BackupEngine {
             if let applicationCompression {
                 let plainCopy = copyOptions.copyFile
                 copyOptions.copyFile = { source, target in
-                    try plainCopy(source, target)
-                    applicationCompression.apply(to: target)
+                    if !applicationCompression.copy(from: source, to: target) { try plainCopy(source, target) }
                 }
             }
             copyOptions.isCancelled = { token.isCancelled || Task.isCancelled || externallyCancelled() }

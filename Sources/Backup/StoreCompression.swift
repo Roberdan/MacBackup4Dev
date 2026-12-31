@@ -1,7 +1,7 @@
 import Foundation
 
-/// Compresses the new copies of one backup run and counts what it gained. Shared by the copy
-/// workers. A failure is logged and counted, never thrown: the plain copy is already in place.
+/// Makes the compressed copies of one backup run and counts what they gained. Shared by the copy
+/// workers. A failure is logged and counted, never thrown: the caller makes the usual copy.
 final class StoreCompression: @unchecked Sendable {
     struct Summary: Codable, Equatable {
         var files = 0
@@ -10,21 +10,23 @@ final class StoreCompression: @unchecked Sendable {
         /// Space those files would take uncompressed, and the space they take (`st_blocks`).
         var plainBytes: UInt64 = 0
         var storedBytes: UInt64 = 0
-        /// Time of all workers together, files tried and left plain included.
+        /// Time of all workers together: whole compressed copies (reading and writing included)
+        /// and the attempts on files then copied as usual.
         var seconds: Double = 0
         var failures = 0
 
         var savedBytes: UInt64 { plainBytes > storedBytes ? plainBytes - storedBytes : 0 }
     }
 
-    typealias Compress = @Sendable (String) throws -> FileCompression.Saved?
+    /// Source, destination. Nil: not worth compressing.
+    typealias Copy = @Sendable (String, String) throws -> FileCompression.Saved?
 
     private static let loggedFailures = 20
     private let lock = NSLock()
-    private let compress: Compress
+    private let copyCompressed: Copy
     private var total = Summary()
 
-    init(compress: @escaping Compress = { try FileCompression.compress($0) }) { self.compress = compress }
+    init(copy: @escaping Copy = { try FileCompression.copy(from: $0, to: $1) }) { copyCompressed = copy }
 
     /// Whether this run compresses: on by default in an encrypted store, elsewhere only when the
     /// settings ask for it, and never on a volume that cannot hold compressed files.
@@ -33,11 +35,12 @@ final class StoreCompression: @unchecked Sendable {
         return FileCompression.isSupported(at: config.destination.path)
     }
 
-    func apply(to path: String) {
+    /// False when there is no compressed copy at `destination`: the usual one is to be made.
+    func copy(from source: String, to destination: String) -> Bool {
         let started = PhaseClock.now()
         var saved: FileCompression.Saved?
         var problem: Error?
-        do { saved = try compress(path) } catch { problem = error }
+        do { saved = try copyCompressed(source, destination) } catch { problem = error }
         let elapsed = PhaseClock.now() - started
         let failures = lock.withLock { () -> Int in
             total.seconds += elapsed
@@ -51,8 +54,9 @@ final class StoreCompression: @unchecked Sendable {
             return total.failures
         }
         if let problem, failures <= Self.loggedFailures {
-            Log.warn("Not compressed, plain copy kept: \(path): \(problem.localizedDescription)")
+            Log.warn("Not compressed, copied as usual: \(source): \(problem.localizedDescription)")
         }
+        return saved != nil
     }
 
     var summary: Summary { lock.withLock { total } }

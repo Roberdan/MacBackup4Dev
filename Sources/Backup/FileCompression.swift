@@ -1,14 +1,15 @@
 import Foundation
 import Darwin
 import Compression
+import CryptoKit
 
-/// Transparent compression (decmpfs, what `ditto --hfsCompression` produces) of a copy just made
-/// in the backup store: macOS decompresses it on every read, so size, dates and contents look
-/// the same to every program. Design and measurements: docs/COMPRESSION.md.
+/// Copies into the backup store with transparent compression (decmpfs, what `ditto
+/// --hfsCompression` produces): macOS decompresses on every read, so size, dates and contents
+/// look the same to every program. Design and measurements: docs/COMPRESSION.md.
 ///
-/// Only ever called on a fresh copy inside the running snapshot, never on a source. The compressed
-/// twin is built beside the copy, read back and compared, then renamed over it: whatever fails
-/// before the rename leaves the plain copy untouched.
+/// The source is only read, through a read-only descriptor. The compressed file is built under a
+/// temporary name, read back and compared, then renamed: whatever fails before the rename leaves
+/// nothing behind, and the caller makes the usual copy.
 enum FileCompression {
     /// Logical and occupied size of one compressed copy.
     struct Saved: Equatable {
@@ -63,45 +64,102 @@ enum FileCompression {
         return reply.capabilities.capabilities.0 & reply.capabilities.valid.0 & bit != 0
     }
 
-    /// Compresses the plain copy at `path`. Nil when it is not worth it (small, already
-    /// compressed, too little gained); throws when something failed. Either way the plain copy stays.
-    static func compress(_ path: String) throws -> Saved? {
-        guard !compressedExtensions.contains((path as NSString).pathExtension.lowercased()) else { return nil }
-        // Size first: opening each of the many tiny files costs more than looking at it.
-        var plain = stat()
-        guard lstat(path, &plain) == 0 else { throw posix("lstat") }
-        guard plain.st_size >= off_t(minimumSize) else { return nil }
-        let input = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
-        guard input >= 0 else { throw posix("open") }
+    /// Copies `source` compressed to `destination`, which must not exist. Nil when the usual copy is
+    /// to be made instead (small, already compressed, too little gained, special flags, only in the
+    /// cloud, unreadable); throws when something failed or the source changed meanwhile. In both
+    /// cases nothing is left at the destination. `afterChunk` lets tests act during the copy.
+    static func copy(from source: String, to destination: String,
+                     afterChunk: (Int) throws -> Void = { _ in }) throws -> Saved? {
+        guard !compressedExtensions.contains((source as NSString).pathExtension.lowercased()) else { return nil }
+        // Before opening: most files are tiny, and one only in the cloud must not be touched here.
+        // What cannot be read is reported by the usual copy.
+        var before = stat()
+        guard lstat(source, &before) == 0, isEligible(before) else { return nil }
+        let input = open(source, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+        guard input >= 0 else { return nil }
         defer { close(input) }
-        guard fstat(input, &plain) == 0 else { throw posix("fstat") }
-        // Flags beyond the harmless "hidden" (locked, already compressed, only in the cloud…) and
-        // files with other links or a resource fork of their own are left as they are.
-        guard plain.st_mode & S_IFMT == S_IFREG, plain.st_nlink == 1,
-              plain.st_flags & ~UInt32(UF_HIDDEN | UF_NODUMP) == 0,
-              plain.st_size <= off_t(maximumSize),
+        guard fstat(input, &before) == 0, isEligible(before),
               fgetxattr(input, resourceForkName, nil, 0, 0, 0) < 0 else { return nil }
 
-        let temporary = URL(fileURLWithPath: path).deletingLastPathComponent().path + "/.mb4d-" + UUID().uuidString
-        let output = open(temporary, O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
-        guard output >= 0 else { throw posix("create") }
-        var renamed = false
-        defer {
-            close(output)
-            if !renamed { unlink(temporary) }
+        let output = Output(directory: (destination as NSString).deletingLastPathComponent)
+        defer { output.discard() }
+        guard let digest = try writeCompressed(from: input, size: Int(before.st_size), to: output, afterChunk: afterChunk) else {
+            return nil
         }
-        guard try writeCompressed(from: input, size: Int(plain.st_size), to: output, path: temporary) else { return nil }
-        guard fchflags(output, UInt32(UF_COMPRESSED)) == 0 else { throw posix("chflags") }
-        try verify(output, against: input, size: Int(plain.st_size))
-        let stored = try copyMetadata(from: input, plain, to: output)
-        guard rename(temporary, path) == 0 else { throw posix("rename") }
-        renamed = true
-        return Saved(logicalBytes: UInt64(plain.st_size), plainBytes: rounded(UInt64(plain.st_size)), storedBytes: stored)
+        guard fchflags(output.file, UInt32(UF_COMPRESSED)) == 0 else { throw posix("chflags") }
+        try verify(output.file, digest: digest, size: Int(before.st_size))
+        let stored = try copyMetadata(from: input, before, to: output.file)
+        // Contents and attributes must belong to the same version of the source.
+        var after = stat()
+        guard fstat(input, &after) == 0, isUnchanged(before, after) else { throw failure("the file changed while it was copied") }
+        try output.publish(as: destination)
+        // The ACL last: one that denies deletion would block the rename, or leave the temporary behind.
+        // COPYFILE_ACL = 0x01: metadata only, never a clone flag.
+        guard fcopyfile(input, output.file, nil, copyfile_flags_t(UInt32(0x01))) == 0 else {
+            let error = posix("copy ACL")
+            unlink(destination)
+            throw error
+        }
+        return Saved(logicalBytes: UInt64(before.st_size), plainBytes: rounded(UInt64(before.st_size)), storedBytes: stored)
     }
 
-    /// Writes the compressed data as extended attributes of the empty `output`. Returns
-    /// false when the saving is too small.
-    private static func writeCompressed(from input: Int32, size: Int, to output: Int32, path: String) throws -> Bool {
+    /// Flags beyond the harmless ones (locked, already compressed, only in the cloud…) are left to
+    /// the usual copy, which also keeps the compression of a compressed source.
+    private static func isEligible(_ info: stat) -> Bool {
+        info.st_mode & S_IFMT == S_IFREG && info.st_size >= off_t(minimumSize) && info.st_size <= off_t(maximumSize)
+            && info.st_flags & ~(keptFlags | UInt32(UF_TRACKED)) == 0
+    }
+
+    /// `copyfile` keeps these and drops UF_TRACKED (a document followed by its program).
+    private static let keptFlags = UInt32(UF_HIDDEN | UF_NODUMP)
+
+    private static func isUnchanged(_ a: stat, _ b: stat) -> Bool {
+        a.st_size == b.st_size && a.st_mtimespec.tv_sec == b.st_mtimespec.tv_sec && a.st_mtimespec.tv_nsec == b.st_mtimespec.tv_nsec
+            && a.st_ctimespec.tv_sec == b.st_ctimespec.tv_sec && a.st_ctimespec.tv_nsec == b.st_ctimespec.tv_nsec
+    }
+
+    /// The compressed file under its temporary name. Created only once the first chunks proved
+    /// worth it, so a file left to the usual copy costs no write.
+    private final class Output {
+        private let path: String
+        private(set) var file: Int32 = -1
+        private(set) var fork: Int32 = -1
+        private var published = false
+
+        init(directory: String) { path = directory + "/.mb4d-" + UUID().uuidString }
+
+        func create() throws {
+            file = open(path, O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+            guard file >= 0 else { throw posix("create") }
+        }
+
+        func openFork() throws {
+            fork = open(path + "/..namedfork/rsrc", O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
+            guard fork >= 0 else { throw posix("open resource fork") }
+        }
+
+        func closeFork() {
+            if fork >= 0 { close(fork) }
+            fork = -1
+        }
+
+        func publish(as destination: String) throws {
+            guard renamex_np(path, destination, UInt32(RENAME_EXCL)) == 0 else { throw posix("rename") }
+            published = true
+        }
+
+        func discard() {
+            closeFork()
+            guard file >= 0 else { return }
+            close(file)
+            if !published, unlink(path) != 0 { Log.error("Temporary copy not removed: \(path): \(posix("unlink").localizedDescription)") }
+        }
+    }
+
+    /// Writes the compressed data as extended attributes of `output`. Returns the digest of what
+    /// was read, nil when the saving is too small.
+    private static func writeCompressed(from input: Int32, size: Int, to output: Output,
+                                        afterChunk: (Int) throws -> Void) throws -> SHA256.Digest? {
         let chunks = (size + chunkSize - 1) / chunkSize
         let source = UnsafeMutablePointer<UInt8>.allocate(capacity: chunkSize)
         // One byte more for the marker of a stored chunk.
@@ -110,11 +168,13 @@ enum FileCompression {
             byteCount: compression_encode_scratch_buffer_size(COMPRESSION_LZFSE), alignment: 16)
         defer { source.deallocate(); packed.deallocate(); scratch.deallocate() }
 
+        var digest = SHA256()
         func pack(_ index: Int) throws -> Int {
             let count = min(chunkSize, size - index * chunkSize)
             guard try readFully(input, source, count, at: off_t(index * chunkSize)) == count else {
-                throw failure("the copy changed while it was read")
+                throw failure("the file changed while it was copied")
             }
+            digest.update(bufferPointer: UnsafeRawBufferPointer(start: source, count: count))
             let length = compression_encode_buffer(packed, count, source, count, scratch, COMPRESSION_LZFSE)
             if length > 0 && length < count { return length }
             packed[0] = storedMarker
@@ -122,78 +182,82 @@ enum FileCompression {
             return count + 1
         }
 
-        var fork: Int32 = -1
-        defer { if fork >= 0 { close(fork) } }
         var offsets: [UInt32] = [UInt32((chunks + 1) * 4)]
         offsets.reserveCapacity(chunks + 1)
         var buffer: [UInt8] = []
         var flushed = off_t(offsets[0])
         func flush() throws {
             guard !buffer.isEmpty else { return }
-            try writeFully(fork, buffer, at: flushed)
+            try writeFully(output.fork, buffer, at: flushed)
             flushed += off_t(buffer.count)
             buffer.removeAll(keepingCapacity: true)
         }
         for index in 0..<chunks {
             let length = try pack(index)
+            try afterChunk(index)
             if chunks == 1, headerSize + length <= maximumInlineSize {
                 var attribute = header(type: inlineLZFSE, size: size)
                 attribute.append(contentsOf: UnsafeBufferPointer(start: packed, count: length))
-                try setAttribute(output, attributeName, attribute)
-                return true
+                try output.create()
+                try setAttribute(output.file, attributeName, attribute)
+                return digest.finalize()
             }
             buffer.append(contentsOf: UnsafeBufferPointer(start: packed, count: length))
             offsets.append(offsets[index] + UInt32(length))
             if index + 1 == min(trialChunks, chunks) {
                 let read = min(size, (index + 1) * chunkSize)
-                guard Double(offsets[index + 1]) <= Double(read) * (1 - minimumSaving) else { return false }
-                fork = open(path + "/..namedfork/rsrc", O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
-                guard fork >= 0 else { throw posix("open resource fork") }
+                guard Double(offsets[index + 1]) <= Double(read) * (1 - minimumSaving) else { return nil }
+                // A file this short is decided on its whole size, below.
+                if chunks > trialChunks { try output.create(); try output.openFork() }
             }
-            if fork >= 0, buffer.count >= 1_048_576 { try flush() }
+            if output.fork >= 0, buffer.count >= 1_048_576 { try flush() }
         }
         let total = UInt64(offsets[chunks])
-        guard Double(rounded(total)) <= Double(rounded(UInt64(size))) * (1 - minimumSaving) else { return false }
+        guard Double(rounded(total)) <= Double(rounded(UInt64(size))) * (1 - minimumSaving) else { return nil }
+        if output.fork < 0 { try output.create(); try output.openFork() }
         try flush()
-        try writeFully(fork, offsets.flatMap { bytes($0) }, at: 0)
-        try setAttribute(output, attributeName, header(type: resourceForkLZFSE, size: size))
-        return true
+        try writeFully(output.fork, offsets.flatMap { bytes($0) }, at: 0)
+        output.closeFork()
+        try setAttribute(output.file, attributeName, header(type: resourceForkLZFSE, size: size))
+        return digest.finalize()
     }
 
-    /// Reads the compressed twin through macOS and compares it with the plain copy.
-    private static func verify(_ compressed: Int32, against plain: Int32, size: Int) throws {
+    /// Reads the compressed file back through macOS: it must be what was read from the source.
+    private static func verify(_ compressed: Int32, digest: SHA256.Digest, size: Int) throws {
         var info = stat()
         guard fstat(compressed, &info) == 0 else { throw posix("fstat") }
         guard info.st_size == off_t(size), info.st_flags & UInt32(UF_COMPRESSED) != 0 else {
             throw failure("macOS did not accept the compressed copy")
         }
         let length = 1_048_576
-        let a = UnsafeMutablePointer<UInt8>.allocate(capacity: length)
-        let b = UnsafeMutablePointer<UInt8>.allocate(capacity: length)
-        defer { a.deallocate(); b.deallocate() }
+        let buffer = UnsafeMutablePointer<UInt8>.allocate(capacity: length)
+        defer { buffer.deallocate() }
+        var readBack = SHA256()
         var offset = 0
         while offset < size {
             let count = min(length, size - offset)
-            guard try readFully(compressed, a, count, at: off_t(offset)) == count,
-                  try readFully(plain, b, count, at: off_t(offset)) == count, memcmp(a, b, count) == 0 else {
-                throw failure("the compressed copy does not read back identical")
+            guard try readFully(compressed, buffer, count, at: off_t(offset)) == count else {
+                throw failure("the compressed copy does not read back whole")
             }
+            readBack.update(bufferPointer: UnsafeRawBufferPointer(start: buffer, count: count))
             offset += count
         }
+        guard readBack.finalize() == digest else { throw failure("the compressed copy does not read back identical") }
     }
 
-    /// Attributes, ACL, group, mode, flags and the exact dates of the plain copy; dates last.
-    /// Returns the space the compressed copy takes.
-    private static func copyMetadata(from plain: Int32, _ info: stat, to output: Int32) throws -> UInt64 {
-        // COPYFILE_ACL | COPYFILE_XATTR = 0x05: metadata only, never a clone flag.
-        guard fcopyfile(plain, output, nil, copyfile_flags_t(UInt32(0x05))) == 0 else { throw posix("copy attributes") }
+    /// Attributes, owner, mode, flags and the exact dates, as `copyfile` with COPYFILE_ALL
+    /// would leave them; dates last. Returns the space the compressed copy takes.
+    private static func copyMetadata(from source: Int32, _ info: stat, to output: Int32) throws -> UInt64 {
+        // COPYFILE_XATTR = 0x04: metadata only, never a clone flag.
+        guard fcopyfile(source, output, nil, copyfile_flags_t(UInt32(0x04))) == 0 else { throw posix("copy attributes") }
         var twin = stat()
         guard fstat(output, &twin) == 0 else { throw posix("fstat") }
         if twin.st_uid != info.st_uid || twin.st_gid != info.st_gid {
-            guard fchown(output, info.st_uid, info.st_gid) == 0 else { throw posix("chown") }
+            // Not allowed for files of another user (apps installed by root): `copyfile` goes on too.
+            guard fchown(output, info.st_uid, info.st_gid) == 0 || errno == EPERM else { throw posix("chown") }
         }
         guard fchmod(output, info.st_mode & 0o7777) == 0 else { throw posix("chmod") }
-        guard fchflags(output, info.st_flags | UInt32(UF_COMPRESSED)) == 0 else { throw posix("chflags") }
+        guard fchflags(output, info.st_flags & keptFlags | UInt32(UF_COMPRESSED)) == 0 else { throw posix("chflags") }
         var request = attrlist()
         request.bitmapcount = u_short(ATTR_BIT_MAP_COUNT)
         request.commonattr = attrgroup_t(ATTR_CMN_CRTIME) | attrgroup_t(ATTR_CMN_MODTIME) | attrgroup_t(ATTR_CMN_ACCTIME)

@@ -52,7 +52,7 @@ enum PerfReport {
                 return index < 2 ? cell + padding : padding + cell
             }.joined(separator: "  ")
         } + ["", "Tempi in secondi. * la scansione avviene durante la copia: è già dentro \"copia\".",
-             "compr = parte del lavoro di copia spesa a comprimere; - = non misurato."]
+             "compr = parte del lavoro di copia spesa sui file da comprimere, lettura e scrittura comprese; - = non misurato."]
     }
 
     private static func kind(_ destination: String?) -> String {
@@ -83,8 +83,9 @@ enum PerfReport {
     }
 }
 
-/// `measure-compression <folder>`: what compressing copies of a folder would gain and cost. The
-/// folder is only read; the copies go to a temporary folder (or `--to`, e.g. the backup disk).
+/// `measure-compression <folder>`: each file copied twice, as usual and compressed (the second
+/// time it is read from memory), to compare space and time. The folder is only read; the copies go
+/// to a temporary folder (or `--to`, e.g. the backup disk).
 enum CompressionMeasure {
     struct Row {
         var files = 0
@@ -138,8 +139,9 @@ enum CompressionMeasure {
             one.copySeconds = copied - start
             one.plain = (size + 4_095) / 4_096 * 4_096
             one.stored = one.plain
+            unlink(target)
             do {
-                if let saved = try FileCompression.compress(target) { one.compressed = 1; one.stored = saved.storedBytes }
+                if let saved = try FileCompression.copy(from: source, to: target) { one.compressed = 1; one.stored = saved.storedBytes }
             } catch { one.failures = 1 }
             one.compressSeconds = PhaseClock.now() - copied
             let group = sizeClasses.firstIndex { size < $0.below } ?? sizeClasses.count - 1
