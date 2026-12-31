@@ -19,13 +19,22 @@ final class WebsitePreview: @unchecked Sendable {
     private let folder: URL
     private let queue = DispatchQueue(label: "com.roberdan.macbackup4dev.website-preview")
     private var copy: WebsiteCopy   // only on `queue`
+    private var stamp: [Int]         // only on `queue`
     private var failure: String?     // only on `queue`
     private var listener: NWListener?
     private(set) var port: UInt16 = 0
 
     init(_ folder: URL) throws {
         self.folder = folder
+        stamp = Self.stamp(folder)
         copy = try WebsiteCopy(folder)
+    }
+
+    /// Which list of files is there now. Reading it whole at every picture of a page would take seconds.
+    private static func stamp(_ folder: URL) -> [Int] {
+        var info = stat()
+        guard lstat(folder.appendingPathComponent(WebsiteLayout.manifest).path, &info) == 0 else { return [] }
+        return [Int(info.st_ino), info.st_mtimespec.tv_sec, info.st_mtimespec.tv_nsec]
     }
 
     var address: URL { URL(string: "http://127.0.0.1:\(port)/")! }
@@ -115,7 +124,8 @@ final class WebsitePreview: @unchecked Sendable {
         guard Self.isSafe(target) else { return Self.page(400, "Indirizzo non valido") }
         do {
             // A crawl may have finished in the meantime.
-            if !copy.isStillThere { copy = try WebsiteCopy(folder) }
+            let now = Self.stamp(folder)
+            if now != stamp { (copy, stamp) = (try WebsiteCopy(folder), now) }
             return try autoreleasepool {
                 if target.hasPrefix(Self.files) { return try file(String(target.dropFirst(Self.files.count)), headers["range"]) }
                 if target == Self.list { return list() }

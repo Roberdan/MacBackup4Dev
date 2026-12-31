@@ -460,6 +460,10 @@ final class WebsiteExportTests {
             try expectEqual(try ask(port, "/", method: "HEAD").body, "", "HEAD")
             try expectEqual(try ask(port, "/", host: "evil.example.net").status, 403, "a name that leads here")
             try expect(try desk.archive.currentManifest()!.problems(in: desk.archive.current).isEmpty, "nothing was written")
+
+            desk.bench.server.on("example.com/contact", .html("<main><p>Scrivi adesso</p></main>"))
+            try desk.backup()
+            try expectText(try ask(port, "/contact").body, "Scrivi adesso")
         }
     }
 
