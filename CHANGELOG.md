@@ -1,5 +1,14 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+- **Backups take less space.** New copies in the encrypted store are compressed by the file system and
+  still open as normal files. `[performance] compress = false` turns it off. `measure-compression
+  <folder>` shows the gain on your files.
+- **How long each part of a backup takes.** Every backup records the time of each phase; `perf [--last N]`
+  shows the last ones side by side.
+
 ## [4.7.2] - 2026-12-30
 
 ### Fixed

@@ -39,7 +39,7 @@ Version is set in one place: `VERSION` default in `build.sh`. `build-pkg.sh` rea
 ```
 Sources/
   App/          AppDelegate, AppIdentity, main, StatusManager, AutoUpdater, UpdateSignature, UpdateRetryGate, IconManager, LoginItemManager
-  Backup/       BackupEngine(+Helpers), EncryptedStore, HomeRewrite, HardLinker, FileScanner, RestoreEngine,
+  Backup/       BackupEngine(+Helpers), FileCompression, StoreCompression, PhaseTimings, EncryptedStore, HomeRewrite, HardLinker, FileScanner, RestoreEngine,
                 RetentionManager, SnapshotCleanup, SnapshotRemoval, CleanupJob, SpaceBudget, DestinationLock, ExcludeFilter, EnvironmentSnapshot, StatusModels, BackupTypes,
                 SnapshotManifest (+SnapshotCatalog), GitSafety, DatabaseDumps, CoverageAuditor,
                 AppInventory, AppBundleCopy, AppCapture, AppInstallers, AppRestore, WorktreePolicy, SnapshotBrowsing,
@@ -47,7 +47,7 @@ Sources/
                 NetworkShare (NAS), DestinationMove
   Config/       ConfigManager, ConfigDiscovery, AutomaticCoverage, DevEnvironment (first-launch scan), ScheduleManager,
                 ScheduleRegistrationRefresher
-  CLI/          CLIHandler, CLIRestore (3.0 commands), PruneOptions
+  CLI/          CLIHandler, CLIRestore (3.0 commands), CLIPerf (perf, measure-compression), PruneOptions
   Diagnostics/  Log, ErrorReporter, DiskDiagnostics, FDACheck
   UI/           PopoverView, OnboardingView, EncryptionSetupView, LoginItemView, RestoreCenter, TreeView, AppUIState, ProgressBarView,
                 SnapshotPickerView, SnapshotBrowserView, DesignTokens, TreeWindowController, PopoverViewController,
@@ -119,6 +119,17 @@ let flags = copyfile_flags_t(UInt32(0x0F))
   causes an extra dump. + `pg_current_wal_lsn()` (cluster-wide, covers lagging counters;
   conservative: any cluster write forces a dump). `track_counts` off or a standby → no reuse. A reused
   record has `reused: true` and `SpaceBudget.added` does not count it as growth. Any failure → no reuse. Never use a clone flag for it.
+- **Compression of new copies:** `FileCompression` (decmpfs, LZFSE types 11/12; numbers in
+  `docs/COMPRESSION.md`) runs only on a fresh copy inside the running snapshot, never on a source and
+  never on a file with other links. The twin is verified by reading it back, gets the exact dates, then is
+  renamed over the plain copy; any failure keeps the plain copy and never makes a snapshot incomplete.
+  Size and mtime must stay identical or the next backup copies everything again. Default on only with
+  an encrypted store (`performance.compress` nil = that default; do not write it unless chosen).
+  `bytesCopied` stays logical; `SpaceBudget.added` subtracts what compression saved.
+- **Phase timings:** `PhaseClock` (monotonic, sleep excluded) fills `manifest.timings` and
+  `status.json`. The manifest is written before the final rename and rewritten once after the maintenance to add
+  the later phases; a failure there is only logged. The scan overlaps the copy: never add the two. The
+  store closes after its last write: `status.store_close` holds that time until the next manifest records it.
 - **Snapshot naming**: `in-progress-YYYY-MM-DD_HHmmss` during backup, renamed to `YYYY-MM-DD_HHmmss` on success.
 - **4 parallel workers (4.1.4)**: backup entry points, scanner and copy tasks use background
   priority. Disk I/O uses the SDK constants, preserves an existing passive/throttled policy
