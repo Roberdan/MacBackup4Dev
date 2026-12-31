@@ -16,7 +16,21 @@ struct WebsiteHTML {
         }
     }
 
+    /// An element or a piece of text. The tree is a flat list in page order: the subtree of `i` is
+    /// `i..<nodes[i].end`, so nobody has to recurse into a page nested a million times.
+    struct Node {
+        /// Position in `tags`; nil for text.
+        let tag: Int?
+        let parent: Int?
+        fileprivate(set) var end: Int
+        /// Bytes with and without the element's own tags.
+        fileprivate(set) var outer: Range<Int>
+        fileprivate(set) var inner: Range<Int>
+    }
+
     private(set) var tags: [Tag] = []
+    private(set) var nodes: [Node] = []
+    private var bytes: [UInt8] = []
     private(set) var title = ""
     /// What is inside `<style>`.
     private(set) var styles: [String] = []
@@ -30,7 +44,134 @@ struct WebsiteHTML {
                 warnings.append("Testo con caratteri non validi")
             }
         }
-        scan(Array(text.utf8))
+        bytes = Array(text.utf8)
+        scan(bytes)
+    }
+
+    init(fragment: String) { self.init(Data(fragment.utf8)) }
+
+    // MARK: - Tree
+
+    func tag(_ node: Int) -> Tag? { nodes[node].tag.map { tags[$0] } }
+    func source(_ range: Range<Int>) -> String { String(decoding: bytes[range], as: UTF8.self) }
+    var all: Range<Int> { nodes.indices }
+    func subtree(_ node: Int) -> Range<Int> { node..<nodes[node].end }
+
+    /// From the nearest. A page nested deeper than this is not a page anybody wrote.
+    func ancestors(_ node: Int) -> [Int] {
+        var found: [Int] = []
+        var next = nodes[node].parent
+        while let parent = next, found.count < 256 {
+            found.append(parent)
+            next = nodes[parent].parent
+        }
+        return found
+    }
+
+    func first(in range: Range<Int>, where matches: (Tag) -> Bool) -> Int? {
+        range.first { tag($0).map(matches) ?? false }
+    }
+
+    /// The text of one text node, with its entities read.
+    func text(_ node: Int) -> String {
+        let text = source(nodes[node].outer)
+        guard let parent = nodes[node].parent, let name = tag(parent)?.name, ["script", "style"].contains(name) else {
+            return Self.unescape(text)
+        }
+        return text
+    }
+
+    /// What a visitor reads, on one line.
+    func plainText(_ range: Range<Int>) -> String {
+        var words: [Substring] = [], glued = "", node = range.lowerBound
+        while node < range.upperBound {
+            guard let tag = tag(node) else { glued += text(node); node += 1; continue }
+            if Self.unread.contains(tag.name) { node = nodes[node].end; continue }
+            if tag.name == "br" || Self.blockElements.contains(tag.name) { glued += " " }
+            node += 1
+        }
+        words = glued.split(whereSeparator: \.isWhitespace)
+        return words.joined(separator: " ")
+    }
+
+    static let unread: Set<String> = ["script", "style", "noscript", "template", "head"]
+    static let blockElements: Set<String> = [
+        "html", "body", "address", "article", "aside", "blockquote", "details", "dd", "div", "dl", "dt", "fieldset", "figcaption",
+        "figure", "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6", "header", "hr", "li", "main", "nav", "ol", "p", "pre",
+        "section", "summary", "table", "tbody", "td", "tfoot", "th", "thead", "tr", "ul",
+    ]
+    private static let emptyElements: Set<String> = [
+        "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr",
+    ]
+
+    /// Puts tags in their place the way browsers do, for the mistakes that are common.
+    private struct Tree {
+        private(set) var nodes: [Node] = []
+        private var stack: [(node: Int, name: String)] = []
+        private var open: [String: Int] = [:]
+
+        mutating func text(_ range: Range<Int>) {
+            guard !range.isEmpty else { return }
+            nodes.append(Node(tag: nil, parent: stack.last?.node, end: nodes.count + 1, outer: range, inner: range))
+        }
+
+        /// `content` is given for the elements whose content is only text.
+        mutating func element(_ name: String, _ tag: Int, _ range: Range<Int>, content: Range<Int>?, isEmpty: Bool) {
+            closeImplied(by: name, at: range.lowerBound)
+            let node = nodes.count
+            nodes.append(Node(tag: tag, parent: stack.last?.node, end: node + 1, outer: range, inner: range.upperBound..<range.upperBound))
+            if let content {
+                nodes[node].inner = content
+                nodes[node].outer = range.lowerBound..<content.upperBound
+                guard !content.isEmpty else { return }
+                nodes.append(Node(tag: nil, parent: node, end: node + 2, outer: content, inner: content))
+                nodes[node].end = node + 2
+            } else if !isEmpty, !WebsiteHTML.emptyElements.contains(name) {
+                stack.append((node, name))
+                open[name, default: 0] += 1
+            }
+        }
+
+        var isInDrawing: Bool { open["svg", default: 0] > 0 }
+
+        mutating func close(_ name: String, _ range: Range<Int>) {
+            guard open[name, default: 0] > 0 else { return }
+            // A stray `</b>` must not close the block it is in.
+            if !WebsiteHTML.blockElements.contains(name) {
+                let near = stack.reversed().prefix(64).prefix { $0.name == name || !WebsiteHTML.blockElements.contains($0.name) }
+                guard near.contains(where: { $0.name == name }) else { return }
+            }
+            while let top = stack.last {
+                pop(at: range.lowerBound, through: top.name == name ? range.upperBound : range.lowerBound)
+                if top.name == name { return }
+            }
+        }
+
+        mutating func finish(at end: Int) { while !stack.isEmpty { pop(at: end, through: end) } }
+
+        private mutating func pop(at inner: Int, through outer: Int) {
+            let top = stack.removeLast()
+            open[top.name, default: 1] -= 1
+            nodes[top.node].end = nodes.count
+            nodes[top.node].inner = nodes[top.node].inner.lowerBound..<max(inner, nodes[top.node].inner.lowerBound)
+            nodes[top.node].outer = nodes[top.node].outer.lowerBound..<max(outer, nodes[top.node].outer.upperBound)
+        }
+
+        private mutating func closeImplied(by name: String, at byte: Int) {
+            func isOpen(_ names: Set<String>) -> Bool { stack.last.map { names.contains($0.name) } ?? false }
+            if WebsiteHTML.blockElements.contains(name), isOpen(["p"]) { pop(at: byte, through: byte) }
+            switch name {
+            // A link cannot hold a link: the first was never closed.
+            case "a": if open["a", default: 0] > 0 { close("a", byte..<byte) }
+            case "li", "option": if isOpen([name]) { pop(at: byte, through: byte) }
+            case "dt", "dd": if isOpen(["dt", "dd"]) { pop(at: byte, through: byte) }
+            case "td", "th": if isOpen(["td", "th"]) { pop(at: byte, through: byte) }
+            case "tr":
+                if isOpen(["td", "th"]) { pop(at: byte, through: byte) }
+                if isOpen(["tr"]) { pop(at: byte, through: byte) }
+            default: break
+            }
+        }
     }
 
     // MARK: - Scanner
@@ -38,6 +179,10 @@ struct WebsiteHTML {
     private mutating func scan(_ bytes: [UInt8]) {
         var index = 0
         var absent: Set<String> = []
+        var tree = Tree()
+        /// Where the text not yet put in the tree begins.
+        var pending = 0
+        func flush(upTo end: Int) { if pending < end { tree.text(pending..<end) } }
         /// The end of the next `needle`, asked again only while it can still be there.
         func end(of needle: String, from start: Int) -> Int? {
             guard !absent.contains(needle) else { return nil }
@@ -49,31 +194,60 @@ struct WebsiteHTML {
             index = open + 1
             guard index < bytes.count else { break }
             if Self.find(Array("!--".utf8), in: bytes, from: index, onlyThere: true) != nil {
+                flush(upTo: open)
                 if let close = end(of: "-->", from: index + 1) { index = close } else { warn("Commento HTML non chiuso") }
+                pending = index
+                continue
+            }
+            // `</name>`, and `<!doctype>` or `<?xml?>`, which say nothing.
+            if [0x2F, 0x21, 0x3F].contains(bytes[index]) {
+                let isClosing = bytes[index] == 0x2F
+                guard !isClosing || (index + 1 < bytes.count && Self.isLetter(bytes[index + 1])), let close = end(of: ">", from: index) else { continue }
+                flush(upTo: open)
+                if isClosing {
+                    let name = bytes[(index + 1)..<(close - 1)].prefix { $0 > 32 && $0 != 0x2F }
+                    tree.close(String(decoding: name, as: UTF8.self).lowercased(), open..<close)
+                    index = close
+                    pending = close
+                } else {
+                    pending = close
+                }
                 continue
             }
             guard Self.isLetter(bytes[index]) else { continue }
             guard let (tag, after) = Self.tag(bytes, from: index) else {
                 warn("Tag HTML non chiuso")
+                flush(upTo: open)
+                pending = bytes.count
                 // Nothing after an unfinished tag can be told from its attributes, except once.
                 guard absent.insert("tag").inserted else { break }
                 continue
             }
+            flush(upTo: open)
+            pending = after
             tags.append(tag)
             index = after
-            guard ["script", "style", "title", "textarea"].contains(tag.name) else { continue }
-            guard let close = end(of: "</" + tag.name, from: after) else {
-                warn("<\(tag.name)> non chiuso")
+            let isText = ["script", "style", "title", "textarea"].contains(tag.name)
+            guard isText, let close = end(of: "</" + tag.name, from: after) else {
+                if isText { warn("<\(tag.name)> non chiuso") }
+                let isEmpty = isText || (tree.isInDrawing && bytes[after - 2] == 0x2F)
+                tree.element(tag.name, tags.count - 1, open..<after, content: nil, isEmpty: isEmpty)
                 continue
             }
-            let content = bytes[after..<(close - tag.name.utf8.count - 2)]
+            let range = after..<(close - tag.name.utf8.count - 2)
+            let content = bytes[range]
+            tree.element(tag.name, tags.count - 1, open..<after, content: range, isEmpty: false)
             index = close
+            pending = end(of: ">", from: close) ?? bytes.count
             if tag.name == "style" { styles.append(String(decoding: content, as: UTF8.self)) }
             if tag.name == "title", title.isEmpty {
                 title = Self.unescape(String(decoding: content, as: UTF8.self))
                     .split(whereSeparator: \.isWhitespace).joined(separator: " ")
             }
         }
+        flush(upTo: bytes.count)
+        tree.finish(at: bytes.count)
+        nodes = tree.nodes
     }
 
     private mutating func warn(_ text: String) { if !warnings.contains(text) { warnings.append(text) } }
@@ -200,9 +374,11 @@ struct WebsiteReferences {
     private(set) var frames: [WebsiteURL] = []
     private(set) var canonical: WebsiteURL?
     private(set) var alternates: [Alternate] = []
+    /// What the addresses of the page start from.
+    let base: WebsiteURL
 
     init(_ html: WebsiteHTML, base address: WebsiteURL) {
-        let base = html.tags.first { $0.name == "base" && $0["href"] != nil }?["href"].flatMap(address.resolve) ?? address
+        base = html.tags.first { $0.name == "base" && $0["href"] != nil }?["href"].flatMap(address.resolve) ?? address
         var seen: [WebsiteURL: Set<Int>] = [:]
         func add(_ text: String?, to list: WritableKeyPath<WebsiteReferences, [WebsiteURL]>, _ kind: Int) {
             guard let text, !text.trimmingCharacters(in: .whitespaces).isEmpty, let url = base.resolve(text),
@@ -254,20 +430,25 @@ struct WebsiteReferences {
         html.styles.forEach(css)
     }
 
+    static func addresses(inSrcset text: String) -> [String] { candidates(inSrcset: text).map(\.address) }
+
     /// Each candidate is an address, which may contain commas, and an optional size.
-    static func addresses(inSrcset text: String) -> [String] {
-        var found: [String] = [], rest = Substring(text)
+    static func candidates(inSrcset text: String) -> [(address: String, width: Int?)] {
+        var found: [(address: String, width: Int?)] = [], rest = Substring(text)
         while true {
             rest = rest.drop { $0.isWhitespace || $0 == "," }
             guard !rest.isEmpty else { return found }
             var address = rest.prefix { !$0.isWhitespace }
             rest = rest[address.endIndex...]
+            var width: Int?
             if address.last == "," {
                 while address.last == "," { address.removeLast() }
             } else {
-                rest = rest.drop { $0 != "," }
+                let size = rest.prefix { $0 != "," }
+                rest = rest[size.endIndex...]
+                width = size.split(whereSeparator: \.isWhitespace).first { $0.last == "w" }.flatMap { Int($0.dropLast()) }
             }
-            found.append(String(address))
+            found.append((String(address), width))
         }
     }
 
@@ -290,7 +471,10 @@ struct WebsiteReferences {
 final class WebsiteSitemap: NSObject, XMLParserDelegate {
     private(set) var pages: [String] = []
     private(set) var sitemaps: [String] = []
+    /// The translations declared for each page.
+    private(set) var translations: [[WebsiteReferences.Alternate]] = []
     private(set) var isDamaged = false
+    private var declared: [WebsiteReferences.Alternate] = []
     private var path: [String] = []
     private var text = ""
 
@@ -306,7 +490,10 @@ final class WebsiteSitemap: NSObject, XMLParserDelegate {
                 attributes: [String: String] = [:]) {
         path.append(name)
         text = ""
-        if name == "xhtml:link", attributes["hreflang"] != nil, let href = attributes["href"] { pages.append(href) }
+        if name == "xhtml:link", let language = attributes["hreflang"], let href = attributes["href"] {
+            pages.append(href)
+            declared.append(.init(language: language, url: href))
+        }
     }
 
     func parser(_ parser: XMLParser, foundCharacters string: String) { text += string }
@@ -320,6 +507,10 @@ final class WebsiteSitemap: NSObject, XMLParserDelegate {
             case "sitemap": sitemaps.append(address)
             default: break
             }
+        }
+        if name == "url" {
+            if !declared.isEmpty { translations.append(declared) }
+            declared = []
         }
         path.removeLast()
         text = ""
