@@ -146,8 +146,10 @@ enum CLIHandler {
           website list                          Siti configurati
           website remove NOME [--delete-archive --yes]
                                         Toglie il sito; la copia resta, se non si chiede di eliminarla
-          website backup [NOME] [--resume | --restart] [--rate N] [--only PERCORSO] [--max-pages N] [--scheduled]
-                                        Copia il sito (N richieste al secondo, al massimo 2)
+          website backup [NOME] [--resume | --restart] [--rate N] [--only PERCORSO] [--max-pages N]
+                         [--no-screenshots] [--scheduled]
+                                        Copia il sito (N richieste al secondo, al massimo 2), poi fotografa
+                                        le pagine nuove o cambiate, senza rete
           website status [NOME]                 Ultima copia, avvisi, copia in corso
           website verify [NOME] [--snapshot S]  Confronta i file con l'elenco della copia
           website accept-drop NOME              Accetta una copia con molte pagine in meno

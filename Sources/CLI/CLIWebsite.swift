@@ -18,6 +18,7 @@ extension CLIHandler {
                 while Date() < end, !stop.flag.cancelled { Thread.sleep(forTimeInterval: 1) }
             },
             isCancelled: { stop.flag.cancelled })
+        command.environment.camera = { try WebsiteRenderer(folder: $0) }
         try command.run(subArgs)
     }
 }
@@ -263,15 +264,16 @@ struct WebsiteCommand {
     // MARK: - Copying
 
     private func backup(_ arguments: [String]) throws {
-        let usage = "backup [NOME] [--resume | --restart] [--rate N] [--only PERCORSO] [--max-pages N] [--scheduled]"
+        let usage = "backup [NOME] [--resume | --restart] [--rate N] [--only PERCORSO] [--max-pages N] [--no-screenshots] [--scheduled]"
         let arguments = try Arguments(arguments, names: 0...1, valued: ["--rate", "--only", "--max-pages"],
-                                      switches: ["--resume", "--restart", "--scheduled"], usage: usage)
+                                      switches: ["--resume", "--restart", "--no-screenshots", "--scheduled"], usage: usage)
         let isScheduled = arguments.switches.contains("--scheduled")
         let isResuming = arguments.switches.contains("--resume")
         var options = WebsiteCrawler.Options(only: arguments.values["--only"], restart: arguments.switches.contains("--restart"))
         guard !isResuming || (!options.restart && options.only == nil) else {
             throw CLIHandler.err("--resume continua la copia lasciata a metà così com'era: non si usa con --restart o --only")
         }
+        options.screenshots = !arguments.switches.contains("--no-screenshots")
         if let text = arguments.values["--max-pages"] {
             guard let count = Int(text), count > 0 else { throw CLIHandler.err("Numero di pagine non valido: «\(text)»") }
             options.maxPages = count
@@ -384,6 +386,9 @@ struct WebsiteCommand {
         }
         say("  Pagine: \(Self.count(pages))")
         say("  File: \(files) · \(BackupEngine.formatBytes(UInt64(max(0, bytes)))) in tutto")
+        if let shots = report.screenshots {
+            say("  Immagini delle pagine: \(shots.taken) nuove, \(shots.kept) invariate, \(shots.failed) non riuscite")
+        }
         list("Avvisi", report.warnings)
         list("Non letti", report.failures.map { "\($0.url) (\($0.reason))" })
         say("  robots.txt: " + (report.robots.policy == .respect ? "rispettato"

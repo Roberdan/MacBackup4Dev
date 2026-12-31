@@ -122,6 +122,13 @@ final class WebsiteStaging {
         return .written
     }
 
+    /// For a file that no longer matches what it came from.
+    func discard(_ path: String) throws {
+        guard !isFinished else { throw WebsiteArchiveError.finished }
+        guard WebsiteLayout.isAllowed(path) else { throw WebsiteArchiveError.invalidPath(path) }
+        if unlink(archive.staging.appendingPathComponent(path).path) != 0, errno != ENOENT { throw WebsiteArchiveError.system("unlink", errno) }
+    }
+
     func read(_ path: String) throws -> Data {
         guard WebsiteLayout.isAllowed(path) else { throw WebsiteArchiveError.invalidPath(path) }
         return try Data(contentsOf: archive.staging.appendingPathComponent(path))
@@ -244,6 +251,13 @@ final class WebsiteStaging {
         }
     }
 
+    /// More than 5% fewer pages than the last complete copy.
+    var drop: WebsiteProgress.Drop? {
+        let found = progress.pages.values.filter { $0.status == .ok }.count
+        let previous = max(currentPages.values.filter { $0.status == .ok }.count, currentManifest?.pages ?? 0)
+        return (previous - found) * 100 > previous * 5 ? .init(previous: previous, found: found) : nil
+    }
+
     /// Checks the crawl and puts it in place of the last copy. Whatever goes wrong, `current/`
     /// stays as it was and the crawl can be finished later: this can be called again.
     /// `isUpdate`: only a part of the site was asked, the rest comes from the last copy.
@@ -253,12 +267,11 @@ final class WebsiteStaging {
         try carryUnreached()
         let found = progress.pages.values.filter { $0.status == .ok }.count
         guard found > 0 else { throw WebsiteArchiveError.noPages }
-        let previous = max(currentPages.values.filter { $0.status == .ok }.count, currentManifest?.pages ?? 0)
-        if (previous - found) * 100 > previous * 5, !acceptDrop {
-            progress.refusedDrop = .init(previous: previous, found: found)
+        if let drop, !acceptDrop {
+            progress.refusedDrop = drop
             try saveProgress()
-            Log.warn("Website \(archive.siteID): \(found) pages instead of \(previous), copy not replaced")
-            return .refusedDrop(previous: previous, found: found)
+            Log.warn("Website \(archive.siteID): \(drop.found) pages instead of \(drop.previous), copy not replaced")
+            return .refusedDrop(previous: drop.previous, found: drop.found)
         }
         progress.refusedDrop = nil
 

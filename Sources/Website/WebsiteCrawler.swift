@@ -57,6 +57,8 @@ struct WebsiteCrawlReport {
     let failures: [WebsiteProgress.Failure]
     let warnings: [String]
     let robots: WebsiteManifest.Robots
+    /// Nil when the crawl did not get that far.
+    var screenshots: WebsiteScreenshots.Counts?
 
     var message: String {
         let ignored = robots.ignored == 0 ? "" : ". Divieti di robots.txt ignorati per scelta del proprietario: \(robots.ignored) richieste"
@@ -80,7 +82,8 @@ struct WebsiteCrawlReport {
 
 /// Copies a public website into its archive: one request at a time, reading only.
 ///
-/// `run` blocks and belongs on a background thread. It holds the lock of the site until it returns.
+/// `run` blocks, for hours on a large site, and holds the lock of the site until it returns. Pictures of
+/// the pages need the main thread: with a camera, `run` belongs in a process of its own (`website backup`).
 final class WebsiteCrawler {
     struct Options {
         /// Only the pages under this path; the others stay as in the last copy.
@@ -92,6 +95,8 @@ final class WebsiteCrawler {
         var restart = false
         /// Puts in place a copy refused because it has too few pages.
         var acceptDrop = false
+        /// Without, the pictures of unchanged pages stay and no other is taken.
+        var screenshots = true
     }
 
     struct Environment {
@@ -99,6 +104,8 @@ final class WebsiteCrawler {
         var boundary = SafeFetcher.Boundary()
         var limits = SafeFetcher.Limits()
         var gate = WebsiteSwapGate()
+        /// Nil: no pictures, as with `Options.screenshots` false.
+        var camera: WebsiteScreenshots.OpenCamera?
         var isCancelled: () -> Bool = { false }
         var version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev"
     }
@@ -148,6 +155,7 @@ final class WebsiteCrawler {
     private var isProbing = false
     /// What was collected has been thrown away: nothing to save.
     private var isAbandoned = false
+    private var screenshots: WebsiteScreenshots.Counts?
 
     private init(_ site: WebsiteSite, _ archive: WebsiteArchive, _ options: Options, _ environment: Environment) throws {
         guard let home = WebsiteURL(site.url.absoluteString) else { throw WebsiteSiteError.invalidURL(site.url.absoluteString) }
@@ -248,6 +256,8 @@ final class WebsiteCrawler {
                           to: "site/redirects.json")
         try staging.carryUnreached()
         try WebsiteSummary.write(to: staging, home: home, adapter: adapter, isOwn: isOwn)
+        // A copy that will be refused is not worth hours of pictures; if it is accepted, they come then.
+        if staging.drop == nil || options.acceptDrop { try takeScreenshots(isPartial: isPartial) }
         do {
             // A partial crawl on top of a complete copy leaves it complete: the rest was carried over.
             let complete = !isPartial || staging.archive.currentManifest()?.complete == true
@@ -268,6 +278,24 @@ final class WebsiteCrawler {
         }
     }
 
+    /// After the crawl, so that the site is not kept waiting between two requests. Interrupted, it goes on
+    /// from the first page without pictures.
+    private func takeScreenshots(isPartial: Bool) throws {
+        let pages = staging.progress.pages.values
+            .filter { $0.status == .ok && (!isPartial || staging.progress.done.contains($0.id)) }.sorted { ($0.url, $0.id) < ($1.url, $1.id) }
+        do {
+            let stage = try WebsiteScreenshots.take(pages, in: staging, camera: options.screenshots ? environment.camera : nil,
+                                                    isCancelled: environment.isCancelled)
+            screenshots = stage.counts
+            let start = "Immagini delle pagine"
+            staging.progress.crawl.warnings.removeAll { $0.hasPrefix(start) }
+            if let problem = stage.problem { warn("\(start) non fatte tutte: \(problem)") }
+            if stage.counts.failed > 0 { warn("\(start) non riuscite: \(stage.counts.failed) (è scritto in ogni pagina perché)") }
+        } catch WebsiteCameraError.cancelled {
+            throw Stop(reason: .cancelled)
+        }
+    }
+
     /// Outside the path, or beyond the limit: as in the last copy.
     private func carryUnvisited() throws {
         for old in staging.currentPages.values where !staging.progress.done.contains(old.id) {
@@ -281,7 +309,8 @@ final class WebsiteCrawler {
 
     private func report(_ outcome: WebsiteCrawlReport.Outcome) -> WebsiteCrawlReport {
         WebsiteCrawlReport(outcome: outcome, pages: staging.progress.pages.values.filter { $0.status == .ok }.count,
-                           failures: staging.progress.failures, warnings: staging.progress.crawl.warnings, robots: robotsUse)
+                           failures: staging.progress.failures, warnings: staging.progress.crawl.warnings, robots: robotsUse,
+                           screenshots: screenshots)
     }
 
     private var robotsUse: WebsiteManifest.Robots { .init(policy: robotsPolicy, ignored: staging.progress.crawl.ignoredRules ?? 0) }

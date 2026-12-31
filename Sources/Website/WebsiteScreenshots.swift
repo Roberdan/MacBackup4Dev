@@ -1,0 +1,205 @@
+import Foundation
+
+/// The pictures of the saved pages: taken again only when the page or one of its files changed.
+/// Nothing here can stop a copy: what goes wrong is written in the page.
+struct WebsiteScreenshots {
+    /// In `page.json`. Kept with the pictures, so an unchanged page is never opened again.
+    struct Record: Codable, Equatable {
+        struct Shot: Codable, Equatable {
+            var width: Int
+            var height: Int
+            var isCut = false
+            var isUnsettled = false
+            var imagesNotLoaded = 0
+        }
+
+        /// What the pictures show: the page and its files.
+        var source: String
+        var desktop: Shot?
+        var mobile: Shot?
+        /// Who serves what is missing from them.
+        var leftOut: [String] = []
+        var hasMedia = false
+
+        subscript(_ screen: WebsiteScreen) -> Shot? {
+            get { screen == .desktop ? desktop : mobile }
+            set { if screen == .desktop { desktop = newValue } else { mobile = newValue } }
+        }
+        var shots: [Shot] { [desktop, mobile].compactMap { $0 } }
+    }
+
+    struct Counts: Equatable { var taken = 0, kept = 0, failed = 0 }
+
+    /// Opens the camera on a folder; nil takes no pictures.
+    typealias OpenCamera = (URL) throws -> WebsiteCamera
+
+    /// Raised when the same page would be drawn differently: every picture is taken again.
+    private static let version = 1
+    private static let warning = "Immagine della pagina non riuscita"
+    private static let maxFailuresInARow = 3
+    /// Pictures can be larger than the site itself: the disk must never fill up for them.
+    static let minimumFreeBytes: Int64 = 5_000_000_000
+
+    private let staging: WebsiteStaging
+    private let isCancelled: () -> Bool
+    private let folder: URL
+    private var camera: WebsiteCamera?
+    private var failuresInARow = 0
+    private(set) var counts = Counts()
+    /// Why no picture could be taken from a certain point on.
+    private(set) var problem: String?
+
+    /// Must be on the main thread when there is a camera. Throws `WebsiteCameraError.cancelled` between
+    /// two pages, with what was done already in its place.
+    static func take(_ pages: [WebsitePage], in staging: WebsiteStaging, camera open: OpenCamera?, isCancelled: @escaping () -> Bool,
+                     freeBytes: (URL) -> Int64? = Self.freeBytes) throws -> WebsiteScreenshots {
+        var stage = WebsiteScreenshots(staging: staging, isCancelled: isCancelled)
+        defer { try? FileManager.default.removeItem(at: stage.folder) }
+        for page in pages {
+            if isCancelled() { throw WebsiteCameraError.cancelled }
+            try autoreleasepool { try stage.take(page, open, freeBytes) }
+        }
+        return stage
+    }
+
+    private init(staging: WebsiteStaging, isCancelled: @escaping () -> Bool) {
+        self.staging = staging
+        self.isCancelled = isCancelled
+        // WebKit compares addresses as written: no links on the way.
+        let partial = staging.archive.partial.path
+        let real = realpath(partial, nil).map { path in defer { free(path) }; return String(cString: path) } ?? partial
+        folder = URL(fileURLWithPath: real, isDirectory: true).appendingPathComponent("render-\(UUID().uuidString)", isDirectory: true)
+    }
+
+    static func freeBytes(_ url: URL) -> Int64? {
+        (try? url.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?.volumeAvailableCapacityForImportantUsage
+    }
+
+    private mutating func take(_ page: WebsitePage, _ open: OpenCamera?, _ freeBytes: (URL) -> Int64?) throws {
+        let path = WebsiteLayout.page(page.id, "page.json")
+        guard var details = WebsiteJSON.read(WebsitePageDetails.self, staging.archive.staging.appendingPathComponent(path)) else { return }
+        let source = try self.source(details, page.id)
+        // This crawl has written the page anew: how the pictures were taken is in the last copy.
+        let last = details.screenshots ?? WebsiteJSON.read(WebsitePageDetails.self, staging.archive.current.appendingPathComponent(path))?.screenshots
+        var record = last?.source == source ? last! : Record(source: source)
+        var missing: [WebsiteScreen] = []
+        for screen in WebsiteScreen.allCases {
+            if record[screen] != nil, try staging.carry(WebsiteLayout.page(page.id, screen.file)) { counts.kept += 1; continue }
+            record[screen] = nil
+            missing.append(screen)
+        }
+
+        var failures: [String] = []
+        var wasTried = false
+        if !missing.isEmpty, let camera = try camera(open, freeBytes) {
+            wasTried = true
+            failures = try shoot(details, page.id, missing, camera, &record)
+            failuresInARow = failures.isEmpty ? 0 : failuresInARow + 1
+            if failuresInARow >= Self.maxFailuresInARow { try checkCamera(camera) }
+        }
+        for screen in missing where record[screen] == nil { try staging.discard(WebsiteLayout.page(page.id, screen.file)) }
+
+        details.screenshots = record.shots.isEmpty ? nil : record
+        details.warnings = details.warnings.filter { !$0.hasPrefix(Self.warning) } + failures
+        details.unknown = details.unknown.filter { !$0.field.hasPrefix("screenshots") } + Self.unknown(record, missing: wasTried ? .unavailable : .notTaken)
+        try staging.write(WebsiteJSON.encode(details), to: path)
+    }
+
+    /// `raw.html.txt` keeps its bytes when only volatile values changed, so this does not change either.
+    private func source(_ page: WebsitePageDetails, _ id: String) throws -> String {
+        let files = page.assets.map { "\($0.url) \($0.sha256 ?? "-")" }.sorted()
+        let html = WebsiteHash.hex(try staging.read(WebsiteLayout.page(id, WebsiteLayout.rawHTML)))
+        return WebsiteHash.hex(Data((["\(Self.version)", html, page.contentType ?? ""] + files).joined(separator: "\n").utf8))
+    }
+
+    private static func unknown(_ record: Record, missing reason: WebsiteUnknown.Reason) -> [WebsiteUnknown] {
+        var unknown = WebsiteScreen.allCases.filter { record[$0] == nil }.map { WebsiteUnknown(field: "screenshots.\($0.rawValue)", reason: reason) }
+        func add(_ field: String, _ reason: WebsiteUnknown.Reason, if isTrue: Bool) {
+            if isTrue { unknown.append(.init(field: "screenshots." + field, reason: reason)) }
+        }
+        guard !record.shots.isEmpty else { return unknown }
+        add("images", .script, if: record.shots.contains { $0.imagesNotLoaded > 0 })
+        add("thirdParty", .thirdParty, if: !record.leftOut.isEmpty)
+        add("media", .omitted, if: record.hasMedia)
+        add("bottom", .omitted, if: record.shots.contains(where: \.isCut))
+        add("settled", .timedOut, if: record.shots.contains(where: \.isUnsettled))
+        return unknown
+    }
+
+    // MARK: - Camera
+
+    /// Opened for the first page that needs it: an unchanged site never starts WebKit.
+    private mutating func camera(_ open: OpenCamera?, _ freeBytes: (URL) -> Int64?) throws -> WebsiteCamera? {
+        guard let open, problem == nil else { return nil }
+        if let free = freeBytes(staging.archive.folder), free < Self.minimumFreeBytes {
+            give(up: "poco spazio libero sul disco")
+            return nil
+        }
+        if let camera { return camera }
+        do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            camera = try open(folder)
+        } catch { give(up: error.localizedDescription) }
+        return camera
+    }
+
+    private mutating func give(up reason: String) {
+        problem = reason
+        camera = nil
+        Log.warn("Website \(staging.archive.siteID): no more screenshots: \(reason)")
+    }
+
+    /// Several failures in a row: if a blank page fails too, it is not the pages' fault, and waiting for
+    /// the time limit of every other one would take hours.
+    private mutating func checkCamera(_ camera: WebsiteCamera) throws {
+        failuresInARow = 0
+        let copy = try newCopy()
+        defer { try? FileManager.default.removeItem(at: copy) }
+        let page = copy.appendingPathComponent("index.html")
+        try Data("<!doctype html><p>.</p>".utf8).write(to: page)
+        do { _ = try camera.shoot(page, on: .mobile, isCancelled: isCancelled) }
+        catch WebsiteCameraError.cancelled { throw WebsiteCameraError.cancelled }
+        catch { give(up: error.localizedDescription) }
+    }
+
+    private func newCopy() throws -> URL {
+        let copy = folder.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: copy, withIntermediateDirectories: true)
+        return copy
+    }
+
+    /// Fills the record and returns what went wrong.
+    private mutating func shoot(_ page: WebsitePageDetails, _ id: String, _ screens: [WebsiteScreen], _ camera: WebsiteCamera,
+                                _ record: inout Record) throws -> [String] {
+        var failures: [String] = []
+        func fail(_ screen: String, _ error: Error) throws {
+            if let error = error as? WebsiteCameraError, error == .cancelled { throw error }
+            Log.warn("Website \(staging.archive.siteID): screenshot of page \(id) (\(screen)) failed: \(error.localizedDescription)")
+            failures.append("\(Self.warning) (\(screen)): \(error.localizedDescription)")
+        }
+        do {
+            let copy = try newCopy()
+            defer { try? FileManager.default.removeItem(at: copy) }
+            let html = WebsiteHTML(try staging.read(WebsiteLayout.page(id, WebsiteLayout.rawHTML)), contentType: page.contentType ?? "")
+            let written = try WebsiteRenderCopy.write(page, html, assets: staging.progress.assets, archive: staging.archive.staging, to: copy)
+            record.leftOut = written.copy.leftOut.sorted()
+            record.hasMedia = written.copy.hasMedia
+            for screen in screens {
+                do {
+                    let shot = try camera.shoot(written.index, on: screen, isCancelled: isCancelled)
+                    try staging.write(shot.png, to: WebsiteLayout.page(id, screen.file))
+                    record[screen] = .init(width: shot.width, height: shot.height, isCut: shot.isCut, isUnsettled: shot.isUnsettled,
+                                           imagesNotLoaded: shot.imagesNotLoaded)
+                    counts.taken += 1
+                } catch {
+                    try fail(screen.rawValue, error)
+                    counts.failed += 1
+                }
+            }
+        } catch let error where (error as? WebsiteCameraError) != .cancelled {
+            try fail("copia", error)
+            counts.failed += screens.count
+        }
+        return failures
+    }
+}

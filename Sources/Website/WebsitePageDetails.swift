@@ -15,6 +15,14 @@ struct WebsiteUnknown: Codable, Hashable {
         case unreadable
         /// Drawn by a script when the page opens.
         case script = "needs-javascript"
+        /// Pictures of the page: not asked for, or not possible on this Mac at that moment.
+        case notTaken = "not-taken"
+        /// Served by others: not in the copy, so not in the pictures.
+        case thirdParty = "third-party"
+        /// It never stood still.
+        case timedOut = "timed-out"
+        /// Left out of the pictures on purpose.
+        case omitted
     }
 
     var field: String
@@ -64,6 +72,8 @@ struct WebsitePageDetails: Codable, Equatable {
     var assets: [Asset] = []
     var scripts: [WebsiteScript] = []
     var warnings: [String] = []
+    /// How its pictures were taken.
+    var screenshots: WebsiteScreenshots.Record?
     /// What the public page does not tell.
     var unknown: [WebsiteUnknown] = []
 
