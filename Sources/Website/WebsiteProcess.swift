@@ -27,8 +27,23 @@ enum WebsiteProcess {
         try run(URL(fileURLWithPath: ScheduleManager.binaryPath), arguments, logs: URL(fileURLWithPath: AppIdentity.dataDir), ended: ended)
     }
 
-    /// Output goes to the logs of the scheduled copies, not to a pipe: the app may quit first.
-    static func run(_ program: URL, _ arguments: [String], logs: URL, ended: @escaping (Int32, String) -> Void) throws -> Int32 {
+    /// The preview of a copy; it ends with the app. `opened` gets its address.
+    typealias Preview = (_ arguments: [String], _ opened: @escaping (URL) -> Void, _ ended: @escaping (Int32, String) -> Void) throws -> Int32
+
+    static func preview(_ arguments: [String], opened: @escaping (URL) -> Void, ended: @escaping (Int32, String) -> Void) throws -> Int32 {
+        try run(URL(fileURLWithPath: ScheduleManager.binaryPath), arguments + ["--parent", String(getpid())], logs: URL(fileURLWithPath: AppIdentity.dataDir),
+                said: { if let address = address(in: $0) { opened(address) } }, ended: ended)
+    }
+
+    /// Only an address of this Mac: it is given to the browser.
+    static func address(in text: String) -> URL? {
+        text.range(of: "http://127\\.0\\.0\\.1:[0-9]{1,5}/", options: .regularExpression).flatMap { URL(string: String(text[$0])) }
+    }
+
+    /// Output goes to the logs of the scheduled copies, not to a pipe: the app may quit first. With `said`
+    /// it goes there, all that was written so far each time.
+    static func run(_ program: URL, _ arguments: [String], logs: URL, said: ((String) -> Void)? = nil,
+                    ended: @escaping (Int32, String) -> Void) throws -> Int32 {
         try FileManager.default.createDirectory(at: logs, withIntermediateDirectories: true)
         let errors = logs.appendingPathComponent("website-error.log")
         func log(_ file: URL) throws -> FileHandle {
@@ -40,11 +55,25 @@ enum WebsiteProcess {
         process.executableURL = program
         process.arguments = arguments
         process.standardInput = FileHandle.nullDevice
-        process.standardOutput = try log(logs.appendingPathComponent("website.log"))
+        let pipe = said.map { _ in Pipe() }
+        if let pipe, let said {
+            var text = Data()
+            pipe.fileHandleForReading.readabilityHandler = { handle in
+                let data = handle.availableData
+                guard !data.isEmpty, text.count < 65_536 else { handle.readabilityHandler = nil; return }
+                text.append(data)
+                said(String(decoding: text, as: UTF8.self))
+            }
+            process.standardOutput = pipe
+        } else {
+            process.standardOutput = try log(logs.appendingPathComponent("website.log"))
+        }
         process.standardError = try log(errors)
         process.qualityOfService = .utility
         let start = WebsiteTree.regularFileSize(errors.path) ?? 0
         process.terminationHandler = { process in
+            pipe?.fileHandleForReading.readabilityHandler = nil
+            try? pipe?.fileHandleForReading.close()
             var text = ""
             if let file = try? FileHandle(forReadingFrom: errors) {
                 try? file.seek(toOffset: UInt64(start))
@@ -54,6 +83,7 @@ enum WebsiteProcess {
             ended(process.terminationReason == .uncaughtSignal ? -process.terminationStatus : process.terminationStatus, readable(text))
         }
         try process.run()
+        try? pipe?.fileHandleForWriting.close()
         return process.processIdentifier
     }
 

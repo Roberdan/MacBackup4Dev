@@ -17,6 +17,7 @@ extension CLIHandler {
         environment.agent = WebsiteAgent(home: home.path)
         environment.agent.launchctl = { _ in (0, "", "") }
         environment.launch = { _, _ in throw err("solo un'anteprima") }
+        environment.preview = { _, _, _ in throw err("solo un'anteprima") }
         environment.stop = { _ in }
         environment.background = { $0() }
         environment.main = { $0() }
@@ -90,6 +91,18 @@ extension CLIHandler {
         _ = try WebsitePanelKit.importKit(at: kit, into: archive(names["www"]!), isEncrypted: true, confirmed: false, backupIsRunning: { false })
         try draw("pannello")
         try draw("rimuovi") { $0.askToRemove("www") }
+        try draw("esporta") { $0.export = .init(site: "www", part: .section, path: "/blog") }
+        environment.launch = { _, ended in ended(0, ""); return 1 }
+        environment.chooseFolder = { URL(fileURLWithPath: "/tmp") }
+        environment.reveal = { _ in }
+        environment.browse = { _ in }
+        environment.preview = { _, opened, _ in opened(URL(string: "http://127.0.0.1:50000/")!); return 1 }
+        try draw("esportato") {
+            $0.export = .init(site: "www")
+            $0.startExport()
+            $0.openPreview("www")
+        }
+        environment.launch = { _, _ in throw err("solo un'anteprima") }
 
         try configure(["www", "blog", "shop", "docs"])
         try crawl(names["blog"]!) {

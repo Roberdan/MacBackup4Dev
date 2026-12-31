@@ -1521,15 +1521,15 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         guard !uiState.isUpdating else { return }
         // "Aggiorna" pressed during a backup still counts as asked by hand when it ends.
         let byHand = userInitiated || updateRequestedByHand
-        // A copy of a website runs from this very bundle: replaced now, its pictures would fail.
-        if isBusyForUpdate || websites.isCopying {
+        // A copy or an export of a website runs from this very bundle: replaced now, it could fail.
+        if isBusyForUpdate || websites.holdsTheApp {
             // Automatic: `updateRetry` tries again as soon as the disk is quiet. Asked by hand: say why not now.
             updateRetry.deferred()
             if userInitiated {
                 updateRequestedByHand = true
                 sendNotification(title: "Aggiornamento rimandato",
-                                 body: websites.isCopying && !isDiskBusy
-                                    ? "La copia di un sito web è in corso: aggiorno appena finisce."
+                                 body: websites.holdsTheApp && !isDiskBusy
+                                    ? "La copia o l'esportazione di un sito web è in corso: aggiorno appena finisce."
                                     : "C'è un'operazione sul disco in corso: aggiorno appena finisce.")
             }
             return
@@ -1557,7 +1557,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                     guard let scheduled else { return false }
                     return await MainActor.run { [weak self] in
                         guard let self else { return false }
-                        guard !scheduled, !self.isDiskBusy, !self.websites.isCopying else {
+                        guard !scheduled, !self.isDiskBusy, !self.websites.holdsTheApp else {
                             self.updateRetry.deferred()
                             return false
                         }
@@ -1718,7 +1718,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             enforceSpaceLimit()
         }
         // Before the recovery copy: the updated app makes its own copy after relaunching.
-        updateRetry.observe(busy: isDiskBusy || websites.isCopying, pending: uiState.updateAvailable,
+        updateRetry.observe(busy: isDiskBusy || websites.holdsTheApp, pending: uiState.updateAvailable,
                             allowed: (AutoUpdater.autoInstall || updateRequestedByHand) && AutoUpdater.isInstalledCopy,
                             rejected: rejectedUpdate)
         if let completed = uiState.status?.lastCompleted, !completed.isEmpty,

@@ -64,7 +64,7 @@ struct WebsitesView: View {
             Text("Le copie automatiche partono alle 3:00, solo con l'alimentatore collegato.")
                 .font(.caption).foregroundColor(.secondary)
             Spacer()
-            Button { model.draft = .init(); model.message = nil } label: { Label("Aggiungi sito…", systemImage: "plus") }
+            Button { model.draft = .init(); model.export = nil; model.message = nil } label: { Label("Aggiungi sito…", systemImage: "plus") }
         }
     }
 
@@ -131,7 +131,8 @@ private struct WebsiteRow: View {
                 publicContent
                 panelSettings
             }
-            if model.removing == site.name { removal } else { actions }
+            if site.problem == nil { reading }
+            if model.removing == site.name { removal } else if model.export?.site == site.name { exportForm } else { actions }
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -239,8 +240,11 @@ private struct WebsiteRow: View {
                             Button("Annulla", role: .cancel) {}
                         } message: { Text("Le pagine che mancano restano nella copia, segnate come rimosse dal sito.") }
                 }
-                Button("Esporta per ricostruire") {}.disabled(true)
-                Text("disponibile a breve").font(.caption).foregroundColor(.secondary)
+                Button("Esporta per ricostruire…") { model.export = .init(site: site.name) }
+                    .disabled(site.copy == nil || model.exports[site.name] == .running)
+                    .help("Prepara una cartella con cui una persona o un agente può rifare il sito, o una sua parte.")
+                Button("Anteprima") { model.openPreview(site.name) }.disabled(site.copy == nil || model.previews[site.name] == .starting)
+                    .help("Apre la copia nel browser, senza contattare il sito.")
             }
             Spacer()
             Button("Rimuovi…") { model.askToRemove(site.name) }.disabled(site.isRunning || model.isChanging)
@@ -248,6 +252,67 @@ private struct WebsiteRow: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Azioni per \(site.name)")
+    }
+
+    /// What was asked of the copy: an export, a preview.
+    @ViewBuilder private var reading: some View {
+        if let state = model.exports[site.name] {
+            HStack(spacing: 6) {
+                switch state {
+                case .running:
+                    ProgressView().controlSize(.small).accessibilityHidden(true)
+                    Text("Esportazione in corso…")
+                case .done(let folder):
+                    Text("Esportazione pronta: «\(folder.lastPathComponent)». Comincia da REBUILD.md").lineLimit(2)
+                    Button("Mostra") { model.reveal(folder) }.controlSize(.small)
+                case .failed(let reason):
+                    Text(reason).foregroundColor(.red).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .font(.callout)
+        }
+        if let state = model.previews[site.name] {
+            HStack(spacing: 6) {
+                switch state {
+                case .starting:
+                    ProgressView().controlSize(.small).accessibilityHidden(true)
+                    Text("Apro l'anteprima…")
+                case .open:
+                    Text("Anteprima aperta, solo su questo Mac. I link verso altri siti escono dalla copia.")
+                    Button("Chiudi anteprima") { model.closePreview(site.name) }.controlSize(.small)
+                case .failed(let reason):
+                    Text(reason).foregroundColor(.red).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .font(.callout)
+        }
+    }
+
+    private var exportForm: some View {
+        let draft = Binding(get: { model.export ?? .init(site: site.name) }, set: { if model.export != nil { model.export = $0 } })
+        return VStack(alignment: .leading, spacing: 8) {
+            Divider()
+            HStack {
+                Picker("Esporta", selection: draft.part) {
+                    Text("Tutto il sito").tag(WebsitesModel.Export.Part.all)
+                    Text("Una sezione").tag(WebsitesModel.Export.Part.section)
+                    Text("Una pagina").tag(WebsitesModel.Export.Part.page)
+                }
+                .pickerStyle(.menu).fixedSize()
+                if draft.wrappedValue.part != .all {
+                    TextField("Indirizzo, per esempio /blog", text: draft.path).textFieldStyle(.roundedBorder).onSubmit { model.startExport() }
+                        .accessibilityLabel(draft.wrappedValue.part == .page ? "Indirizzo della pagina" : "Indirizzo della sezione")
+                }
+            }
+            Toggle("Anche un file con gli articoli per WordPress (sperimentale)", isOn: draft.wordPress)
+            Text("La cartella contiene testi, immagini, istruzioni e l'elenco di ciò che manca\(site.panel == nil ? "." : ", e le impostazioni del pannello: non pubblicarla così com'è.") Il sito non viene contattato.")
+                .font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Spacer()
+                Button("Annulla") { model.export = nil }.keyboardShortcut(.cancelAction)
+                Button("Scegli cartella…") { model.startExport() }.keyboardShortcut(.defaultAction).disabled(!draft.wrappedValue.isReady)
+            }
+        }
     }
 
     /// Also a copy left halfway takes space.
@@ -310,6 +375,7 @@ final class WebsitesWindowController: NSWindowController, NSWindowDelegate {
         timer = nil
         model.askToRemove(nil)
         model.draft = nil
+        model.export = nil
         model.message = nil
     }
 }

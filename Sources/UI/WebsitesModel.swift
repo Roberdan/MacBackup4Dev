@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 
 /// "Siti web": every configured site with its own state and actions. The settings are changed by the
 /// same commands as the CLI, on a copy read at that moment; the copies run in a process of their own.
@@ -10,7 +10,12 @@ final class WebsitesModel: ObservableObject {
         var home = AppIdentity.home
         var agent = WebsiteAgent(home: AppIdentity.home)
         var launch: WebsiteProcess.Launch = WebsiteProcess.launch
+        var preview: WebsiteProcess.Preview = WebsiteProcess.preview
         var stop: (Int32) -> Void = WebsiteProcess.stop
+        var browse: (URL) -> Void = { NSWorkspace.shared.open($0) }
+        var reveal: (URL) -> Void = { NSWorkspace.shared.activateFileViewerSelecting([$0]) }
+        /// Where to put an export; nil when the user changes their mind.
+        var chooseFolder: () -> URL? = WebsitesModel.askFolder
         var power: () -> PowerSource = PowerGate.currentSource
         var now: () -> Date = { Date() }
         /// The app is being replaced and quits in seconds.
@@ -26,6 +31,19 @@ final class WebsitesModel: ObservableObject {
 
     struct Draft: Equatable { var url = ""; var name = ""; var schedule = WebsiteSchedule.weekly }
 
+    struct Export: Equatable {
+        enum Part { case all, section, page }
+        var site: String
+        var part = Part.all
+        /// `/blog`, or the whole address.
+        var path = ""
+        var wordPress = false
+        var isReady: Bool { part == .all || !path.trimmingCharacters(in: .whitespaces).isEmpty }
+    }
+
+    enum ExportState: Equatable { case running, done(URL), failed(String) }
+    enum PreviewState: Equatable { case starting, open(URL), failed(String) }
+
     @Published private(set) var sites: [WebsiteOverview] = []
     @Published private(set) var isLoaded = false
     /// What the user must know about the last action.
@@ -39,6 +57,11 @@ final class WebsitesModel: ObservableObject {
     @Published var deletesCopy = false
     @Published var acceptingDrop: String?
 
+    /// The export being prepared.
+    @Published var export: Export?
+    @Published private(set) var exports: [String: ExportState] = [:]
+    @Published private(set) var previews: [String: PreviewState] = [:]
+
     var onChange: (() -> Void)?
 
     private let environment: Environment
@@ -47,6 +70,7 @@ final class WebsitesModel: ObservableObject {
     /// Copies started here and not finished yet.
     private var started: [String: Int32] = [:]
     private var suspended: Set<String> = []
+    private var previewing: [String: Int32] = [:]
     private var errors: [String: String] = [:]
     private var isReading = false
     private var readAgain = false
@@ -59,6 +83,10 @@ final class WebsitesModel: ObservableObject {
     // MARK: - Reading
 
     var isCopying: Bool { !started.isEmpty || sites.contains(where: \.isRunning) }
+
+    /// A process of this very bundle is at work: the app must not be replaced. A preview does not count,
+    /// it only reads and ends with the app.
+    var holdsTheApp: Bool { isCopying || exports.values.contains(.running) }
 
     /// The small line of the menu.
     var menuLine: String? {
@@ -178,6 +206,85 @@ final class WebsitesModel: ObservableObject {
         }
     }
 
+    // MARK: - Reading a copy
+
+    static func askFolder() -> URL? {
+        let panel = NSOpenPanel()
+        (panel.canChooseFiles, panel.canChooseDirectories, panel.canCreateDirectories) = (false, true, true)
+        panel.message = "Dove metto la cartella per ricostruire?"
+        panel.prompt = "Esporta qui"
+        return panel.runModal() == .OK ? panel.url : nil
+    }
+
+    /// `demo-ricostruire-2027-01-31`, or with a number: an export never writes over another.
+    static func exportFolder(_ name: String, in folder: URL, now: Date) -> URL {
+        let base = "\(name)-ricostruire-\(now.formatted(.iso8601.year().month().day()))"
+        var info = stat(), number = 1
+        while true {
+            let url = folder.appendingPathComponent(number == 1 ? base : "\(base)-\(number)")
+            if lstat(url.path, &info) != 0 { return url }
+            number += 1
+        }
+    }
+
+    func startExport() {
+        guard let export, export.isReady, exports[export.site] != .running else { return }
+        guard !environment.isReplacingApp() else { message = "L'app si sta aggiornando: riprova fra un minuto."; return }
+        guard let folder = environment.chooseFolder() else { return }
+        let name = export.site, target = Self.exportFolder(name, in: folder, now: environment.now())
+        let path = export.path.trimmingCharacters(in: .whitespaces)
+        var arguments = ["website", "export", name]
+        switch export.part {
+        case .all: arguments.append("--all")
+        case .section: arguments += ["--section", path]
+        case .page: arguments += ["--page", path]
+        }
+        if export.wordPress { arguments.append("--wxr") }
+        exports[name] = .running
+        do {
+            _ = try environment.launch(arguments + ["--to", target.path]) { [weak self, environment] status, text in
+                environment.main { [weak self] in
+                    guard let self else { return }
+                    self.exports[name] = status == 0 ? .done(target) : .failed(text.isEmpty ? "Esportazione non riuscita (codice \(status))" : text)
+                    if status == 0 { environment.reveal(target) }
+                }
+            }
+            self.export = nil
+        } catch { exports[name] = .failed("L'esportazione non è partita: \(error.localizedDescription)") }
+    }
+
+    func reveal(_ folder: URL) { environment.reveal(folder) }
+
+    /// Opens the browser; a preview already there is only shown again.
+    func openPreview(_ name: String) {
+        switch previews[name] {
+        case .open(let address): return environment.browse(address)
+        case .starting: return
+        case .failed, nil: break
+        }
+        guard !environment.isReplacingApp() else { message = "L'app si sta aggiornando: riprova fra un minuto."; return }
+        previews[name] = .starting
+        do {
+            previewing[name] = try environment.preview(["website", "preview", name], { [weak self, environment] address in
+                environment.main { [weak self] in
+                    guard let self, self.previews[name] == .starting else { return }
+                    self.previews[name] = .open(address)
+                    environment.browse(address)
+                }
+            }, { [weak self, environment] status, text in
+                environment.main { [weak self] in
+                    self?.previewing[name] = nil
+                    self?.previews[name] = status == 0 || self?.previews[name] == nil ? nil : .failed(text.isEmpty ? "L'anteprima si è chiusa (codice \(status))" : text)
+                }
+            })
+        } catch { previews[name] = .failed("L'anteprima non è partita: \(error.localizedDescription)") }
+    }
+
+    func closePreview(_ name: String) {
+        guard let pid = previewing[name] else { return }
+        environment.stop(pid)
+    }
+
     // MARK: - Settings
 
     private func command() -> WebsiteCommand {
@@ -269,6 +376,7 @@ final class WebsitesModel: ObservableObject {
     func askToRemove(_ name: String?) {
         removing = name
         deletesCopy = false
+        if name != nil { export = nil }
     }
 
     func remove() {
@@ -281,6 +389,8 @@ final class WebsitesModel: ObservableObject {
         // The job may have no site left, or may start less often.
         change(.ifOn, { try $0.run(["remove", name] + (deletesCopy ? ["--delete-archive", "--yes"] : [])) }, done: { [weak self] in
             self?.errors[name] = nil
+            self?.exports[name] = nil
+            self?.closePreview(name)
             self?.askToRemove(nil)
         })
     }
