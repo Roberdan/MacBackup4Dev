@@ -73,6 +73,7 @@ struct TestRunner {
         let onboarding = OnboardingTests()
         let encryption = EncryptionTests()
         let nas = NASTests()
+        let website = WebsiteArchiveTests()
         let homeRewrite = HomeRewriteTests()
         let optimization = BackupOptimizationTests()
         let ejection = EjectionTests()
@@ -376,6 +377,25 @@ struct TestRunner {
             ("Config.roundTrip", config.test_roundTrip),
             ("Config.legacyMigration", config.test_legacyConfigMigration),
             ("Config.protectionPreference", config.test_protectionPreferenceRoundTripAndMigration),
+            ("Website.configRoundTrip", website.test_configRoundTrip),
+            ("Website.configAbsent", website.test_configWithoutSitesIsUnchanged),
+            ("Website.siteValidation", website.test_siteValidation),
+            ("Website.pageIDs", website.test_pageIDsAreStableAndDistinct),
+            ("Website.pathTraversal", website.test_pathsOutsideTheLayoutAreRejected),
+            ("Website.fingerprint", website.test_volatileValuesAreIgnoredAndRealChangesAreNot),
+            ("Website.duplicateAssets", website.test_duplicateAssetsAreStoredOnce),
+            ("Website.identicalCrawl", website.test_identicalCrawlRewritesOnlyTheManifest),
+            ("Website.resume", website.test_interruptedCrawlResumes),
+            ("Website.failureKeepsCurrent", website.test_failuresLeaveCurrentUntouched),
+            ("Website.pageDrop", website.test_pageDropIsRefusedUntilAccepted),
+            ("Website.swapPostponed", website.test_swapWaitsForTheMacBackup),
+            ("Website.backupDetection", website.test_macBackupDetection),
+            ("Website.crashRecovery", website.test_crashAroundTheExchangeIsRepaired),
+            ("Website.removedPages", website.test_removedPagesAreKeptWithDateAndImages),
+            ("Website.unreachedPages", website.test_pagesNotReachedAreCarriedOver),
+            ("Website.damagedFile", website.test_damagedFilesAreReportedAndNotCarried),
+            ("Website.neverExcluded", website.test_noArchivePathIsExcluded),
+            ("Website.engineHardLinks", website.test_macBackupHardLinksUnchangedFiles),
             ("TreeSelection.protectionToggle", tree.test_protectionToggleIsIndependentAndConfirmed),
             ("TreeSelection.addCustomPathRejectsForbidden", tree.test_addCustomPathRejectsForbiddenPaths),
             ("BackupEngine.naming", backup.test_snapshotNaming),
