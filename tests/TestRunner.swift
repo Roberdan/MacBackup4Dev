@@ -80,6 +80,7 @@ struct TestRunner {
         let screenshots = WebsiteScreenshotTests()
         let websiteUI = WebsiteUITests()
         let panel = WebsitePanelTests()
+        let export = WebsiteExportTests()
         let homeRewrite = HomeRewriteTests()
         let optimization = BackupOptimizationTests()
         let ejection = EjectionTests()
@@ -465,6 +466,21 @@ struct TestRunner {
             ("Website.panelFollowsCrawls", panel.test_crawlsKeepTheImport),
             ("Website.panelInTheBackup", panel.test_macBackupSavesEveryFile),
             ("Website.panelWindow", panel.test_windowShowsEachSection),
+            ("Website.exportPage", export.test_onePage),
+            ("Website.exportSite", export.test_wholeSite),
+            ("Website.exportGaps", export.test_gapsSayEverythingAndInventNothing),
+            ("Website.exportSnapshot", export.test_sectionFromASnapshot),
+            ("Website.exportPanel", export.test_panelFollowsTheScope),
+            ("Website.exportRefusals", export.test_refusalsLeaveNothing),
+            ("Website.exportDamaged", export.test_damagedFilesAreToldNotExported),
+            ("Website.exportRemoved", export.test_aPageGoneFromTheSite),
+            ("Website.exportNames", export.test_readableNamesAreSafe),
+            ("Website.exportWordPress", export.test_wordPressFile),
+            ("Website.previewServer", export.test_previewServesTheCopyOnly),
+            ("Website.previewLocal", export.test_previewIsOnlyForThisMac),
+            ("Website.previewCommand", export.test_previewCommandStops),
+            ("Website.previewWindow", export.test_windowExportsAndPreviews),
+            ("Website.previewProcess", export.test_processSaysItsAddress),
             ("Website.shotCopy", screenshots.test_copyNeedsNothingElse),
             ("Website.shotOnlyChanged", screenshots.test_onlyChangedPagesAreTakenAgain),
             ("Website.shotFailures", screenshots.test_failuresAreWarnings),

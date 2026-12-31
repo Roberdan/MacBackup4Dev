@@ -143,7 +143,10 @@ final class WebsiteCLITests {
                               ["demo", "other"], ["other"]] {
                 try expect(desk.attempt(["backup"] + arguments).error != nil, "accepted: \(arguments)")
             }
-            for later in ["preview", "export"] { try expectText(try desk.refusal(later), "non è ancora disponibile") }
+            for arguments in [["demo"], ["demo", "--to"], ["demo", "--page", "/a", "--all", "--to", "x"], ["demo", "--pages", "/a", "--to", "x"]] {
+                try expectText(desk.attempt(["export"] + arguments).text, "Uso: website export")
+            }
+            for reading in [["export", "--to", "x"], ["preview"]] { try expectText(desk.attempt(reading).text, "non c'è una copia") }
             try expect(desk.bench.times.isEmpty, "nothing was asked")
         }
     }
