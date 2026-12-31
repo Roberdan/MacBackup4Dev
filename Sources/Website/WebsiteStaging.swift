@@ -1,0 +1,336 @@
+import Darwin
+import Foundation
+
+/// Everything an interrupted crawl needs to go on. Saved whole and atomically.
+struct WebsiteProgress: Codable, Equatable {
+    struct Failure: Codable, Equatable { var url: String; var reason: String }
+    struct Drop: Codable, Equatable { var previous: Int; var found: Int }
+
+    var version = 1
+    var siteID: String
+    var siteURL: String
+    var generation = UUID().uuidString
+    var startedAt: Date
+    var queue: [String] = []
+    var done: Set<String> = []
+    var failures: [Failure] = []
+    var consecutive429 = 0
+    var retryAt: Date?
+    var pages: [String: WebsitePage] = [:]
+    var assets: [String: WebsiteAsset] = [:]
+    /// The crawl is over; only the exchange is missing (a Mac backup was running).
+    var readyToSwap = false
+    /// Too few pages: kept for inspection, replaced by the next crawl unless accepted.
+    var refusedDrop: Drop?
+}
+
+/// One crawl being written. `current/` is only read until the final exchange.
+///
+/// Files that did not change are hard links to `current/`, so a file here is never opened for
+/// writing: it is always replaced by a new one. Used by one thread at a time.
+final class WebsiteStaging {
+    enum Change { case kept, written }
+    enum Outcome: Equatable {
+        case swapped(WebsiteManifest)
+        /// More than 5% fewer pages than the last complete copy.
+        case refusedDrop(previous: Int, found: Int)
+        /// A Mac backup was running all the time; the next call completes it.
+        case postponed
+    }
+
+    let archive: WebsiteArchive
+    var progress: WebsiteProgress
+    private let fingerprint: WebsiteFingerprint
+    private let now: () -> Date
+    private let lock: Int32
+    private var isFinished = false
+    private let currentManifest: WebsiteManifest?
+    private let currentPages: [String: WebsitePage]
+    private let currentAssets: [String: WebsiteAsset]
+
+    /// Continues the interrupted crawl, if there is one. A refused one starts over, unless the
+    /// user is accepting it.
+    init(archive: WebsiteArchive, siteURL: String, fingerprint: WebsiteFingerprint = .standard,
+         acceptingRefused: Bool = false, now: @escaping () -> Date = { Date() }) throws {
+        guard WebsiteURL(siteURL)?.id == archive.siteID else { throw WebsiteArchiveError.invalidSiteID(archive.siteID) }
+        try FileManager.default.createDirectory(at: archive.folder, withIntermediateDirectories: true)
+        lock = open(archive.folder.appendingPathComponent(".lock").path, O_CREAT | O_RDWR | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        guard lock >= 0 else { throw WebsiteArchiveError.system("open", errno) }
+        do {
+            guard flock(lock, LOCK_EX | LOCK_NB) == 0 else {
+                throw errno == EWOULDBLOCK ? WebsiteArchiveError.inUse : .system("flock", errno)
+            }
+            try archive.recover()
+            let saved = WebsiteJSON.read(WebsiteProgress.self, archive.staging.appendingPathComponent(WebsiteLayout.progress))
+            if let saved, saved.version == 1, saved.siteID == archive.siteID, saved.refusedDrop == nil || acceptingRefused {
+                progress = saved
+            } else {
+                if FileManager.default.fileExists(atPath: archive.staging.path) {
+                    try FileManager.default.removeItem(at: archive.staging)
+                }
+                progress = WebsiteProgress(siteID: archive.siteID, siteURL: siteURL, startedAt: now())
+            }
+        } catch {
+            close(lock)
+            throw error
+        }
+        self.archive = archive
+        self.fingerprint = fingerprint
+        self.now = now
+        currentManifest = archive.currentManifest()
+        let pages = WebsiteJSON.read(WebsiteIndex.self, archive.current.appendingPathComponent(WebsiteLayout.index))?.pages ?? []
+        currentPages = Dictionary(pages.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let assets = WebsiteJSON.read(WebsiteAssetList.self, archive.current.appendingPathComponent(WebsiteLayout.assets))?.assets ?? []
+        currentAssets = Dictionary(assets.map { ($0.sha256, $0) }, uniquingKeysWith: { first, _ in first })
+        try saveProgress()
+    }
+
+    deinit { if !isFinished { close(lock) } }
+
+    // MARK: - Writing
+
+    func saveProgress() throws {
+        guard !isFinished else { throw WebsiteArchiveError.finished }
+        try replace(WebsiteLayout.progress, with: WebsiteJSON.encode(progress))
+    }
+
+    /// Saves a file, or keeps the one of the last copy (bytes and date) when nothing but
+    /// volatile values changed. On `.kept`, derive other files from `read(_:)`, not from `data`.
+    @discardableResult
+    func write(_ data: Data, to path: String) throws -> Change {
+        guard !isFinished else { throw WebsiteArchiveError.finished }
+        guard WebsiteLayout.isAllowed(path), path != WebsiteLayout.manifest, !path.hasPrefix("removed/"),
+              !path.hasPrefix("assets/") else { throw WebsiteArchiveError.invalidPath(path) }
+        let value = fingerprint.value(data, path: path)
+        for (folder, isCurrent) in [(archive.current, true), (archive.staging, false)] {
+            let file = folder.appendingPathComponent(path)
+            guard WebsiteTree.regularFileSize(file.path) != nil, let old = try? Data(contentsOf: file),
+                  fingerprint.value(old, path: path) == value else { continue }
+            if isCurrent { try link(file.path, as: path) }
+            return .kept
+        }
+        try replace(path, with: data)
+        return .written
+    }
+
+    func read(_ path: String) throws -> Data {
+        guard WebsiteLayout.isAllowed(path) else { throw WebsiteArchiveError.invalidPath(path) }
+        return try Data(contentsOf: archive.staging.appendingPathComponent(path))
+    }
+
+    /// Where to download a file before `storeAsset(fileAt:)`.
+    func partialFile() -> URL { archive.partial.appendingPathComponent(UUID().uuidString) }
+
+    /// Moves a downloaded file into the store under its content hash; the same content is stored once,
+    /// whatever its addresses and names.
+    @discardableResult
+    func storeAsset(fileAt file: URL, url: String, contentType: String, ext: String,
+                    use: WebsiteAsset.Use?) throws -> WebsiteAsset {
+        guard !isFinished else { throw WebsiteArchiveError.finished }
+        guard let size = WebsiteTree.regularFileSize(file.path) else { throw WebsiteArchiveError.missingFile(file.lastPathComponent) }
+        let sha256 = try WebsiteHash.hex(fileAt: file.path)
+        let known = progress.assets[sha256] ?? currentAssets[sha256]
+        var asset = progress.assets[sha256] ?? WebsiteAsset(
+            sha256: sha256, ext: known?.ext ?? WebsiteLayout.safeExtension(ext), size: size,
+            contentType: known?.contentType ?? contentType, urls: [], uses: [])
+        asset.add(urls: [url], uses: use.map { [$0] } ?? [])
+        if try !carry(asset.path) {
+            let target = archive.staging.appendingPathComponent(asset.path)
+            try makeParent(of: target)
+            guard rename(file.path, target.path) == 0 else { throw WebsiteArchiveError.system("rename", errno) }
+        } else {
+            try FileManager.default.removeItem(at: file)
+        }
+        progress.assets[sha256] = asset
+        return asset
+    }
+
+    @discardableResult
+    func storeAsset(_ data: Data, url: String, contentType: String, ext: String, use: WebsiteAsset.Use?) throws -> WebsiteAsset {
+        let file = partialFile()
+        try data.write(to: file)
+        return try storeAsset(fileAt: file, url: url, contentType: contentType, ext: ext, use: use)
+    }
+
+    func record(_ page: WebsitePage) throws {
+        guard WebsiteURL(page.url)?.id == page.id, page.status != .removed else { throw WebsiteArchiveError.invalidPage(page.url) }
+        progress.pages[page.id] = page
+    }
+
+    // MARK: - Carrying over
+
+    /// Reuses a file of the last copy without downloading it. False when there is none or it no
+    /// longer matches its manifest: a damaged file must be fetched again, not passed on.
+    func carry(_ path: String) throws -> Bool {
+        guard WebsiteLayout.isAllowed(path) else { throw WebsiteArchiveError.invalidPath(path) }
+        if WebsiteTree.regularFileSize(archive.staging.appendingPathComponent(path).path) != nil { return true }
+        let source = archive.current.appendingPathComponent(path).path
+        guard let expected = currentManifest?.files[path], WebsiteTree.regularFileSize(source) == expected.size,
+              try WebsiteHash.hex(fileAt: source) == expected.sha256 else { return false }
+        try link(source, as: path)
+        return true
+    }
+
+    /// Reuses a whole page of the last copy: files, index entry and the assets it uses.
+    @discardableResult
+    func carryPage(_ id: String) throws -> Bool {
+        guard let page = currentPages[id], page.status == .ok,
+              try carry(WebsiteLayout.page(id, WebsiteLayout.rawHTML)) else { return false }
+        for file in WebsiteLayout.pageFiles { _ = try carry(WebsiteLayout.page(id, file)) }
+        for old in currentAssets.values {
+            let uses = old.uses.filter { $0.page == id }
+            guard !uses.isEmpty else { continue }
+            if try carry(old.path) { merge(old, uses: uses, into: &progress.assets) }
+            else { Log.error("Website \(archive.siteID): \(old.path), used by page \(id), is damaged or missing") }
+        }
+        progress.pages[id] = page
+        return true
+    }
+
+    // MARK: - Finishing
+
+    /// Checks the crawl and puts it in place of the last copy. Whatever goes wrong, `current/`
+    /// stays as it was and the crawl can be finished later: this can be called again.
+    func finish(adapter: String, toolVersion: String, acceptDrop: Bool = false,
+                gate: WebsiteSwapGate = WebsiteSwapGate()) throws -> Outcome {
+        guard !isFinished else { throw WebsiteArchiveError.finished }
+        // Not reached this time (an error, a page limit) is not "gone from the site".
+        for url in progress.failures.map(\.url) + progress.queue {
+            if let id = WebsiteURL(url)?.id, progress.pages[id]?.status != .ok { try carryPage(id) }
+        }
+        let found = progress.pages.values.filter { $0.status == .ok }.count
+        guard found > 0 else { throw WebsiteArchiveError.noPages }
+        let previous = max(currentPages.values.filter { $0.status == .ok }.count, currentManifest?.pages ?? 0)
+        if (previous - found) * 100 > previous * 5, !acceptDrop {
+            progress.refusedDrop = .init(previous: previous, found: found)
+            try saveProgress()
+            Log.warn("Website \(archive.siteID): \(found) pages instead of \(previous), copy not replaced")
+            return .refusedDrop(previous: previous, found: found)
+        }
+        progress.refusedDrop = nil
+
+        let manifest = try prepare(adapter: adapter, toolVersion: toolVersion)
+        progress.readyToSwap = true
+        try saveProgress()
+        var waited: TimeInterval = 0
+        while gate.backupIsRunning() {
+            guard waited < gate.limit else { return .postponed }
+            gate.wait(gate.interval)
+            waited += gate.interval
+        }
+        try archive.exchange(using: gate.rename)
+        isFinished = true
+        close(lock)
+        return .swapped(manifest)
+    }
+
+    private func prepare(adapter: String, toolVersion: String) throws -> WebsiteManifest {
+        var pages = progress.pages
+        var assets = progress.assets
+        try keepRemovedPages(pages: &pages, assets: &assets)
+        try dropUnlisted(pages: pages, assets: assets)
+        try write(WebsiteJSON.encode(WebsiteIndex(pages: pages.values.sorted { ($0.url, $0.id) < ($1.url, $1.id) })),
+                  to: WebsiteLayout.index)
+        try write(WebsiteJSON.encode(WebsiteAssetList(assets: assets.values.sorted { $0.sha256 < $1.sha256 })),
+                  to: WebsiteLayout.assets)
+
+        let files = try WebsiteTree.files(in: archive.staging)
+        for page in pages.values where page.status == .ok {
+            let path = WebsiteLayout.page(page.id, WebsiteLayout.rawHTML)
+            guard files[path] != nil else { throw WebsiteArchiveError.missingFile(path) }
+        }
+        for asset in assets.values {
+            guard let file = files[asset.path] else { throw WebsiteArchiveError.missingFile(asset.path) }
+            guard file.sha256 == asset.sha256, file.size == asset.size else { throw WebsiteArchiveError.damagedAsset(asset.path) }
+        }
+        let manifest = WebsiteManifest(
+            siteID: archive.siteID, siteURL: progress.siteURL, generation: progress.generation,
+            startedAt: progress.startedAt, finishedAt: now(), adapter: adapter, toolVersion: toolVersion,
+            pages: pages.values.filter { $0.status == .ok }.count,
+            removedPages: pages.values.filter { $0.status == .removed }.count, assets: assets.count, files: files)
+        try replace(WebsiteLayout.manifest, with: WebsiteJSON.encode(manifest))
+        return manifest
+    }
+
+    /// Pages no longer on the site stay in the archive, dated, with the images they used.
+    private func keepRemovedPages(pages: inout [String: WebsitePage], assets: inout [String: WebsiteAsset]) throws {
+        let removed = archive.staging.appendingPathComponent("removed")
+        if FileManager.default.fileExists(atPath: removed.path) { try FileManager.default.removeItem(at: removed) }
+        var ids: Set<String> = []
+        for path in try WebsiteTree.paths(in: archive.current.appendingPathComponent("removed")).map({ "removed/" + $0 }) {
+            guard WebsiteLayout.isAllowed(path) else { throw WebsiteArchiveError.unexpectedFile(path) }
+            try link(archive.current.appendingPathComponent(path).path, as: path)
+            ids.insert(path.components(separatedBy: "/")[3])
+        }
+        // The day the crawl started: a crawl finished later must not record a second removal.
+        let day = Self.day(progress.startedAt)
+        for old in currentPages.values where pages[old.id]?.status != .ok {
+            if old.status == .removed { pages[old.id] = old }
+            guard old.status == .ok else { continue }
+            var gone = old
+            gone.status = .removed
+            gone.removedOn = day
+            pages[old.id] = gone
+            ids.insert(old.id)
+            for file in WebsiteLayout.pageFiles {
+                let source = archive.current.appendingPathComponent(WebsiteLayout.page(old.id, file)).path
+                if WebsiteTree.regularFileSize(source) != nil {
+                    try link(source, as: WebsiteLayout.removedPage(old.id, on: day, file))
+                }
+            }
+        }
+        for old in currentAssets.values {
+            let uses = old.uses.filter { ids.contains($0.page) }
+            guard !uses.isEmpty else { continue }
+            if try carry(old.path) { merge(old, uses: uses, into: &assets) }
+            else { Log.error("Website \(archive.siteID): \(old.path), used by a removed page, is damaged or missing") }
+        }
+    }
+
+    /// Files written just before an interruption, which no list knows.
+    private func dropUnlisted(pages: [String: WebsitePage], assets: [String: WebsiteAsset]) throws {
+        let listed = Set(assets.values.map(\.path))
+        for path in try WebsiteTree.paths(in: archive.staging) {
+            let parts = path.components(separatedBy: "/")
+            let isUnlisted = parts[0] == "assets" ? !listed.contains(path)
+                : parts[0] == "pages" && parts.count == 3 && pages[parts[1]]?.status != .ok
+            if isUnlisted { try FileManager.default.removeItem(at: archive.staging.appendingPathComponent(path)) }
+        }
+    }
+
+    private func merge(_ old: WebsiteAsset, uses: [WebsiteAsset.Use], into assets: inout [String: WebsiteAsset]) {
+        var asset = assets[old.sha256] ?? old
+        if assets[old.sha256] == nil { asset.uses = [] }
+        asset.add(urls: old.urls, uses: uses)
+        assets[old.sha256] = asset
+    }
+
+    // MARK: - Files
+
+    private func makeParent(of url: URL) throws {
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+    }
+
+    private func replace(_ path: String, with data: Data) throws {
+        let target = archive.staging.appendingPathComponent(path)
+        try makeParent(of: target)
+        let file = partialFile()
+        try data.write(to: file)
+        guard rename(file.path, target.path) == 0 else { throw WebsiteArchiveError.system("rename", errno) }
+    }
+
+    /// link(2): same file, same date, no copy. Never a clone.
+    private func link(_ source: String, as path: String) throws {
+        let target = archive.staging.appendingPathComponent(path)
+        try makeParent(of: target)
+        if unlink(target.path) != 0, errno != ENOENT { throw WebsiteArchiveError.system("unlink", errno) }
+        guard Darwin.link(source, target.path) == 0 else { throw WebsiteArchiveError.system("link", errno) }
+    }
+
+    static func day(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd"
+        return formatter.string(from: date)
+    }
+}

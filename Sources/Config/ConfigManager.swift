@@ -13,6 +13,8 @@ struct Config {
     var encryption: EncryptionConfig = EncryptionConfig()
     /// User-defined restore topics; they extend (and can override) the built-in ones.
     var topics: [String: [String]] = [:]
+    /// Public websites to copy (`[website.<name>]`), in file order. Empty = the feature does nothing.
+    var websites: [WebsiteConfig] = []
 
     static var defaultPath: URL {
         URL(fileURLWithPath: AppIdentity.configDir + "/config.toml")
@@ -108,6 +110,14 @@ struct Config {
             }
             out.append("")
         }
+        for website in websites {
+            out.append("[\(Self.websitePrefix)\(website.name)]")
+            out.append("url = \"\(Self.escape(website.url))\"")
+            out.append("rate = \(website.rate)")
+            out.append("schedule = \"\(Self.escape(website.schedule))\"")
+            out.append("enabled = \(website.enabled)")
+            out.append("")
+        }
 
         let data = out.joined(separator: "\n").data(using: .utf8)!
         try data.write(to: url, options: [.atomic])
@@ -146,6 +156,8 @@ struct Config {
 
             if line.hasPrefix("["), line.hasSuffix("]"), !line.hasPrefix("[[") {
                 currentSection = String(line.dropFirst().dropLast()).trimmingCharacters(in: .whitespaces)
+                // A section with only defaults still names a site.
+                if currentSection.hasPrefix(websitePrefix) { updateWebsite(currentSection, in: &config) { _ in } }
                 continue
             }
 
@@ -172,6 +184,8 @@ struct Config {
                 assign(section: currentSection, key: key, boolValue: boolValue, to: &config)
             } else if let intValue = UInt32(value) {
                 assign(section: currentSection, key: key, intValue: intValue, to: &config)
+            } else if let number = Double(value), number.isFinite {
+                assignWebsite(section: currentSection, key: key, number: number, to: &config)
             }
         }
 
@@ -185,7 +199,31 @@ struct Config {
         return config
     }
 
+    private static let websitePrefix = "website."
+
+    private static func updateWebsite(_ section: String, in config: inout Config, _ change: (inout WebsiteConfig) -> Void) {
+        let name = String(section.dropFirst(websitePrefix.count))
+        if let index = config.websites.firstIndex(where: { $0.name == name }) {
+            change(&config.websites[index])
+        } else {
+            var website = WebsiteConfig(name: name)
+            change(&website)
+            config.websites.append(website)
+        }
+    }
+
+    private static func assignWebsite(section: String, key: String, number: Double, to config: inout Config) {
+        guard section.hasPrefix(websitePrefix), key == "rate" else { return }
+        updateWebsite(section, in: &config) { $0.rate = number }
+    }
+
     private static func assign(section: String, key: String, stringValue: String, to config: inout Config) {
+        if section.hasPrefix(websitePrefix) {
+            updateWebsite(section, in: &config) {
+                if key == "url" { $0.url = stringValue } else if key == "schedule" { $0.schedule = stringValue }
+            }
+            return
+        }
         switch "\(section).\(key)" {
         case "source.path": config.source.legacyPath = stringValue
         case "destination.path": config.destination.path = stringValue
@@ -197,6 +235,7 @@ struct Config {
     }
 
     private static func assign(section: String, key: String, intValue: UInt32, to config: inout Config) {
+        assignWebsite(section: section, key: key, number: Double(intValue), to: &config)
         switch "\(section).\(key)" {
         case "retention.hourly": config.retention.hourly = intValue
         case "retention.daily": config.retention.daily = intValue
@@ -228,6 +267,10 @@ struct Config {
     }
 
     private static func assign(section: String, key: String, boolValue: Bool, to config: inout Config) {
+        if section.hasPrefix(websitePrefix) {
+            if key == "enabled" { updateWebsite(section, in: &config) { $0.enabled = boolValue } }
+            return
+        }
         switch "\(section).\(key)" {
         case "protection.include_rights_managed_files": config.protection.includeRightsManagedFiles = boolValue
         case "protection.include_cloud_storage": config.protection.includeCloudStorage = boolValue
