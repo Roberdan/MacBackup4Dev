@@ -65,6 +65,10 @@ struct WebsiteArchive {
             close(descriptor)
             throw code == EWOULDBLOCK ? WebsiteArchiveError.inUse : .system("flock", code)
         }
+        // For the app, which can ask a copy it did not start to stop. Emptied first: an old number
+        // could belong to anybody.
+        let owner = Data(String(getpid()).utf8)
+        if ftruncate(descriptor, 0) == 0 { _ = owner.withUnsafeBytes { pwrite(descriptor, $0.baseAddress, $0.count, 0) } }
         return descriptor
     }
 
@@ -78,6 +82,20 @@ struct WebsiteArchive {
         query.l_type = Int16(F_WRLCK)
         query.l_whence = Int16(SEEK_SET)
         return fcntl(descriptor, F_GETLK, &query) == 0 && query.l_type != Int16(F_UNLCK)
+    }
+
+    /// The process that is writing, if any.
+    var owner: Int32? {
+        guard isInUse, let text = try? String(contentsOfFile: lockFile, encoding: .utf8), let pid = Int32(text), isInUse else { return nil }
+        return pid
+    }
+
+    private var pauseMark: String { folder.appendingPathComponent(".paused-by-user").path }
+    /// The user stopped this copy: the app does not go on with it by itself. The next run forgets it.
+    var isPausedByUser: Bool { FileManager.default.fileExists(atPath: pauseMark) }
+    func setPausedByUser(_ isPaused: Bool) {
+        guard isPaused else { unlink(pauseMark); return }
+        if FileManager.default.fileExists(atPath: folder.path) { FileManager.default.createFile(atPath: pauseMark, contents: nil) }
     }
 
     /// Puts the folders in order after a crash around the exchange. The progress file tells the trees

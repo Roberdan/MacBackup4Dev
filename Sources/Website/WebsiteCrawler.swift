@@ -26,6 +26,8 @@ struct WebsiteCrawlState: Codable, Equatable {
     var ignoredRules: Int?
     /// robots.txt does not let us read the data of the platform.
     var isExtraRefused: Bool?
+    /// Why the last run stopped before the end.
+    var pause: String?
 }
 
 enum WebsiteCrawlError: LocalizedError, Equatable {
@@ -199,13 +201,15 @@ final class WebsiteCrawler {
     // MARK: - The crawl
 
     private func run() throws -> WebsiteCrawlReport {
+        staging.progress.crawl.pause = nil
         do {
             if !staging.progress.readyToSwap { try crawl() }
             return report(try finish())
         } catch let stop as Stop {
             if case .unreachable = stop.reason { forgiveRecentFailures() }
-            try save()
             let report = report(.paused(stop.reason))
+            staging.progress.crawl.pause = report.message
+            try save()
             Log.info("Website \(staging.archive.siteID): \(report.message)")
             return report
         } catch {

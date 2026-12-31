@@ -61,10 +61,42 @@ struct WebsiteAgent {
     /// A crawl in progress is asked to stop, and saves where it was.
     func remove() throws { try ScheduleManager.removeSchedule(path: path, launchctl: launchctl) }
 
+    /// Makes the job match what the sites ask. Nothing is touched when it already does.
+    func sync(with sites: [WebsiteSite]) throws {
+        let current = installed()
+        guard let wanted = Self.cadence(of: sites) else {
+            guard current != nil else { return }
+            guard try !ScheduleManager.scheduleJobIsRunning(label: Self.label, launchctl: launchctl) else { throw WebsiteArchiveError.inUse }
+            return try remove()
+        }
+        if current?.cadence != wanted || current?.isLoaded != true { try install(wanted) }
+    }
+
+    /// After the app was replaced launchd may refuse a job it still lists: register it again, as
+    /// `ScheduleManager` does for the Mac backup. A copy in progress is never stopped for this.
+    func refreshRegistration(for sites: [WebsiteSite]) throws -> ScheduleRegistrationRefresher.Outcome {
+        guard FileManager.default.fileExists(atPath: path.path) else { return .notNeeded }
+        do {
+            guard let wanted = Self.cadence(of: sites) else { try sync(with: sites); return .refreshed }
+            try install(wanted)
+            Log.info("Website schedule registration refreshed")
+            return .refreshed
+        } catch WebsiteArchiveError.inUse {
+            return .deferred
+        }
+    }
+
+    static let refreshFailureMessage = "La copia automatica dei siti potrebbe non partire dopo l'aggiornamento dell'app. "
+        + "Apri «Siti web» dal menu di MacBackup4Dev e premi «Attiva»."
+
     /// Nil when off. The file alone is not enough: launchd may not have loaded it.
     func installed() -> (cadence: WebsiteSchedule, isLoaded: Bool)? {
+        installedCadence.map { ($0, launchctl(["list", Self.label]).status == 0) }
+    }
+
+    /// What the job file says, without asking launchd.
+    var installedCadence: WebsiteSchedule? {
         guard let plist = NSDictionary(contentsOf: path), let start = plist["StartCalendarInterval"] as? [String: Int] else { return nil }
-        let cadence: WebsiteSchedule = start["Weekday"] != nil ? .weekly : start["Day"] != nil ? .monthly : .daily
-        return (cadence, launchctl(["list", Self.label]).status == 0)
+        return start["Weekday"] != nil ? .weekly : start["Day"] != nil ? .monthly : .daily
     }
 }

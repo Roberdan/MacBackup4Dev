@@ -34,6 +34,8 @@ struct WebsiteCommand {
     var power: () -> PowerSource = PowerGate.currentSource
     var agent: WebsiteAgent
     var say: (String) -> Void = { print($0) }
+    /// Keeps the Mac from falling asleep until the returned closure is called.
+    var keepAwake: (_ reason: String) -> () -> Void = WebsiteProcess.keepAwake
     var notify: (_ title: String, _ body: String) -> Void = { CLIHandler.notify(title: $0, body: $1) }
 
     init(config: URL, home: String, destination: @escaping () throws -> URL) {
@@ -94,7 +96,7 @@ struct WebsiteCommand {
     private func freshConfig() throws -> Config { try Config.load(from: config) }
 
     /// Reads the settings again and saves only this change. The app may be writing them too.
-    private func changeConfig(_ change: (inout Config) throws -> Void) throws {
+    func changeConfig(_ change: (inout Config) throws -> Void) throws {
         let before = try Data(contentsOf: config)
         var fresh = try freshConfig()
         try change(&fresh)
@@ -139,7 +141,7 @@ struct WebsiteCommand {
         let site = try website.site()
         try changeConfig { config in
             guard !config.websites.contains(where: { $0.name == site.name }) else {
-                throw CLIHandler.err("C'è già un sito chiamato «\(site.name)»: scegli un altro nome con --name")
+                throw CLIHandler.err("C'è già un sito chiamato «\(site.name)»: scegli un altro nome")
             }
             if let other = config.websites.first(where: { (try? $0.site().siteID) == site.siteID }) {
                 throw WebsiteSiteError.duplicate(site.name, other.name)
@@ -151,7 +153,7 @@ struct WebsiteCommand {
     }
 
     /// `https://www.example.com/` → `example-com`.
-    private static func name(for url: String) throws -> String {
+    static func name(for url: String) throws -> String {
         guard let address = WebsiteURL(url) else { throw WebsiteSiteError.invalidURL(url) }
         let host = address.host.hasPrefix("www.") ? String(address.host.dropFirst(4)) : address.host
         return String(host.replacingOccurrences(of: ".", with: "-").prefix(64))
@@ -220,27 +222,7 @@ struct WebsiteCommand {
 
     // MARK: - Mac backup
 
-    private enum Protection { case saved, missing, declined, excluded }
-
-    /// Whether the Mac backup saves this copy, with these settings.
-    private func protection(_ archive: WebsiteArchive, in config: Config) -> Protection {
-        let path = archive.current.path
-        func holds(_ folder: String) -> Bool {
-            let folder = ConfigDiscovery.expand(folder, home: home)
-            return path == folder || path.hasPrefix(folder + "/")
-        }
-        if ExcludeFilter(patterns: config.exclude.patterns).isExcluded(relativePath: relativePath(archive)) { return .excluded }
-        if config.source.paths.contains(where: holds) { return .saved }
-        return config.coverage.ignore.contains(where: holds) ? .declined : .missing
-    }
-
-    /// Where a copy is inside a snapshot: the same rule as the backup engine.
-    private func relativePath(_ archive: WebsiteArchive) -> String {
-        let path = archive.current.path
-        return path.hasPrefix(home + "/") ? String(path.dropFirst(home.count + 1)) : String(path.drop { $0 == "/" })
-    }
-
-    private func describe(_ protection: Protection, _ archive: WebsiteArchive) -> String {
+    private func describe(_ protection: WebsiteProtection, _ archive: WebsiteArchive) -> String {
         let source = ConfigDiscovery.contract(archive.current.path, home: home)
         switch protection {
         case .saved: return "la copia è fra le cartelle salvate"
@@ -256,7 +238,7 @@ struct WebsiteCommand {
         let fresh = try freshConfig()
         // Removed while the crawl was running.
         guard fresh.websites.contains(where: { (try? $0.site().siteID) == site.siteID }),
-              protection(archive, in: fresh) == .missing else { return }
+              WebsiteProtection(archive, in: fresh, home: home) == .missing else { return }
         try changeConfig { $0.source.paths.append(ConfigDiscovery.contract(archive.current.path, home: home)) }
         Log.info("Website \(site.siteID): first complete copy, added to the backup sources")
     }
@@ -351,6 +333,9 @@ struct WebsiteCommand {
     private func copy(_ site: WebsiteSite, _ options: WebsiteCrawler.Options, isScheduled: Bool) throws {
         let archive = try archive(site)
         let wasComplete = archive.currentManifest()?.complete == true
+        archive.setPausedByUser(false)
+        let release = keepAwake("Copia del sito \(site.name)")
+        defer { release() }
         say("\(CLIHandler.bold(site.name)): copia di \(site.url.absoluteString), \(site.rate) richieste al secondo al massimo")
         let report = try WebsiteCrawler.run(site, archive: archive, options: options, environment: environment)
         var problem: Error?
@@ -394,7 +379,7 @@ struct WebsiteCommand {
         say("  robots.txt: " + (report.robots.policy == .respect ? "rispettato"
             : "divieti ignorati per scelta del proprietario, \(report.robots.ignored) richieste"))
         if case .swapped(let manifest) = report.outcome {
-            say("  Backup del Mac: " + (manifest.complete ? describe(protection(archive, in: try freshConfig()), archive)
+            say("  Backup del Mac: " + (manifest.complete ? describe(WebsiteProtection(archive, in: try freshConfig(), home: home), archive)
                 : "la copia entrerà fra le cartelle salvate quando sarà completa"))
         }
     }
@@ -452,7 +437,7 @@ struct WebsiteCommand {
                 if let robots = manifest.robots, robots.policy == .ownerOverride {
                     say("  robots.txt: divieti ignorati per scelta del proprietario, \(robots.ignored) richieste")
                 }
-                if manifest.complete { say("  Backup del Mac: \(describe(protection(archive, in: fresh), archive))") }
+                if manifest.complete { say("  Backup del Mac: \(describe(WebsiteProtection(archive, in: fresh, home: home), archive))") }
             }
             describeProgress(site, archive)
             say("  Impostazioni del pannello: non importate")
@@ -486,7 +471,7 @@ struct WebsiteCommand {
     }
 
     private func savedCopy(_ archive: WebsiteArchive, in snapshot: SnapshotInfo) throws -> URL {
-        let folder = snapshot.url.appendingPathComponent(relativePath(archive))
+        let folder = snapshot.url.appendingPathComponent(archive.relativePath(home: home))
         guard FileManager.default.fileExists(atPath: folder.path) else {
             throw CLIHandler.err("Lo snapshot \(snapshot.name) non contiene una copia di questo sito")
         }

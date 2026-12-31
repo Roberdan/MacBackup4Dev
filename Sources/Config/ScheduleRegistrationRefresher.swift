@@ -15,6 +15,7 @@ final class ScheduleRegistrationRefresher {
     private let updateScheduleLabel: () -> Void
     private let reportFailure: (_ readable: String, _ error: Error) -> Void
     private let onFinished: () -> Void
+    private let failureMessage: String
     private var retryPending = false
     private(set) var finished = false
 
@@ -23,13 +24,15 @@ final class ScheduleRegistrationRefresher {
          scheduleRetry: @escaping (TimeInterval, @escaping @MainActor @Sendable () -> Void) -> Void,
          updateScheduleLabel: @escaping () -> Void,
          reportFailure: @escaping (_ readable: String, _ error: Error) -> Void,
-         onFinished: @escaping () -> Void) {
+         onFinished: @escaping () -> Void,
+         failureMessage: String = ScheduleManager.registrationRefreshFailureMessage) {
         self.isBusy = isBusy
         self.refresh = refresh
         self.scheduleRetry = scheduleRetry
         self.updateScheduleLabel = updateScheduleLabel
         self.reportFailure = reportFailure
         self.onFinished = onFinished
+        self.failureMessage = failureMessage
     }
 
     func run() {
@@ -46,7 +49,7 @@ final class ScheduleRegistrationRefresher {
         } catch {
             // The schedule may now be unloaded: show what launchd really has.
             updateScheduleLabel()
-            reportFailure(ScheduleManager.registrationRefreshFailureMessage, error)
+            reportFailure(failureMessage, error)
         }
         finished = true
         onFinished()
