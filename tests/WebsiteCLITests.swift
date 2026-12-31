@@ -143,7 +143,7 @@ final class WebsiteCLITests {
                               ["demo", "other"], ["other"]] {
                 try expect(desk.attempt(["backup"] + arguments).error != nil, "accepted: \(arguments)")
             }
-            for later in ["preview", "import-panel", "export"] { try expectText(try desk.refusal(later), "non è ancora disponibile") }
+            for later in ["preview", "export"] { try expectText(try desk.refusal(later), "non è ancora disponibile") }
             try expect(desk.bench.times.isEmpty, "nothing was asked")
         }
     }

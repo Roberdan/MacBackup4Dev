@@ -79,6 +79,7 @@ struct TestRunner {
         let websiteCLI = WebsiteCLITests()
         let screenshots = WebsiteScreenshotTests()
         let websiteUI = WebsiteUITests()
+        let panel = WebsitePanelTests()
         let homeRewrite = HomeRewriteTests()
         let optimization = BackupOptimizationTests()
         let ejection = EjectionTests()
@@ -451,6 +452,19 @@ struct TestRunner {
             ("Website.uiCatchUpRules", websiteUI.test_catchUpRules),
             ("Website.uiAgentRefresh", websiteUI.test_jobIsRegisteredAgainAfterAnUpdate),
             ("Website.uiProcess", websiteUI.test_processReportsItsEnd),
+            ("Website.panelSecrets", panel.test_everyKindOfSecretIsFound),
+            ("Website.panelOrdinaryText", panel.test_ordinaryTextIsLeftAlone),
+            ("Website.panelFullKit", panel.test_fullKit),
+            ("Website.panelRedaction", panel.test_secretsLeaveNoTrace),
+            ("Website.panelPartialAndOld", panel.test_partialAndOldKits),
+            ("Website.panelResponses", panel.test_responsesAndPeopleAreRefused),
+            ("Website.panelEscape", panel.test_nothingOutsideTheKitIsRead),
+            ("Website.panelLimits", panel.test_sizeLimits),
+            ("Website.panelEncryption", panel.test_unencryptedBackupNeedsAYes),
+            ("Website.panelReimport", panel.test_importReplacesInOneStep),
+            ("Website.panelFollowsCrawls", panel.test_crawlsKeepTheImport),
+            ("Website.panelInTheBackup", panel.test_macBackupSavesEveryFile),
+            ("Website.panelWindow", panel.test_windowShowsEachSection),
             ("Website.shotCopy", screenshots.test_copyNeedsNothingElse),
             ("Website.shotOnlyChanged", screenshots.test_onlyChangedPagesAreTakenAgain),
             ("Website.shotFailures", screenshots.test_failuresAreWarnings),
