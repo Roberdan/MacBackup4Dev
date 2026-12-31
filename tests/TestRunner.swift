@@ -77,6 +77,7 @@ struct TestRunner {
         let crawler = WebsiteCrawlerTests()
         let squarespace = WebsiteSquarespaceTests()
         let websiteCLI = WebsiteCLITests()
+        let screenshots = WebsiteScreenshotTests()
         let homeRewrite = HomeRewriteTests()
         let optimization = BackupOptimizationTests()
         let ejection = EjectionTests()
@@ -437,6 +438,15 @@ struct TestRunner {
             ("Website.cliDrop", websiteCLI.test_dropIsShownAndAccepted),
             ("Website.cliSnapshots", websiteCLI.test_verifyAndDiffSnapshots),
             ("Website.cliSchedule", websiteCLI.test_scheduleHasItsOwnJob),
+            ("Website.shotCopy", screenshots.test_copyNeedsNothingElse),
+            ("Website.shotOnlyChanged", screenshots.test_onlyChangedPagesAreTakenAgain),
+            ("Website.shotFailures", screenshots.test_failuresAreWarnings),
+            ("Website.shotStopAndResume", screenshots.test_stopsBetweenPagesAndGoesOn),
+            ("Website.shotFullDisk", screenshots.test_fullDiskStopsPictures),
+            ("Website.shotDrawn", screenshots.test_archivedPageIsDrawn),
+            ("Website.shotNoNetwork", screenshots.test_pagesCannotReachTheNetwork),
+            ("Website.shotNoOtherFiles", screenshots.test_filesOutsideTheCopyAreNotRead),
+            ("Website.shotStuckPage", screenshots.test_aPageThatNeverEndsIsGivenUp),
             ("TreeSelection.protectionToggle", tree.test_protectionToggleIsIndependentAndConfirmed),
             ("TreeSelection.addCustomPathRejectsForbidden", tree.test_addCustomPathRejectsForbiddenPaths),
             ("BackupEngine.naming", backup.test_snapshotNaming),

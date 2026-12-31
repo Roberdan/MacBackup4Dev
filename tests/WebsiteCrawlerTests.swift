@@ -19,6 +19,9 @@ final class WebsiteCrawlerTests {
         var robots = WebsiteRobotsPolicy.respect
         /// Stops the crawl before this request.
         var stopAfter = Int.max
+        var isStopped: () -> Bool = { false }
+        /// Most tests are not about pictures.
+        var camera: WebsiteScreenshots.OpenCamera?
 
         init() throws {
             server = try MockSiteServer()
@@ -43,7 +46,7 @@ final class WebsiteCrawlerTests {
             return try WebsiteCrawler.run(site, archive: archive, options: options, environment: .init(
                 adapters: adapters, boundary: boundary, limits: limits,
                 gate: WebsiteSwapGate(backupIsRunning: { false }, wait: { _ in }),
-                isCancelled: { [unowned self] in times.count >= stopAfter }, version: "9.9"))
+                camera: camera, isCancelled: { [unowned self] in times.count >= stopAfter || isStopped() }, version: "9.9"))
         }
 
         @discardableResult
@@ -67,9 +70,11 @@ final class WebsiteCrawlerTests {
         }
         func details(_ path: String) throws -> WebsitePageDetails {
             let file = WebsiteLayout.page(WebsiteURL("https://example.com" + path)!.id, "page.json")
-            guard let page = WebsiteJSON.read(WebsitePageDetails.self, archive.current.appendingPathComponent(file)) else {
+            guard var page = WebsiteJSON.read(WebsitePageDetails.self, archive.current.appendingPathComponent(file)) else {
                 throw TestFailure.failed("no page.json for \(path)")
             }
+            // Without a camera every page says so.
+            if camera == nil { page.unknown.removeAll { $0.field.hasPrefix("screenshots.") } }
             return page
         }
         /// Which file each one is, and its date.
@@ -84,9 +89,13 @@ final class WebsiteCrawlerTests {
         }
         func count(_ address: String) -> Int { server.asked.filter { $0 == address }.count }
 
+        func smallSiteHome(_ pages: Int) {
+            server.on("example.com/", .html((1...pages).map { "<a href='/\($0)'>\($0)</a>" }.joined()))
+        }
+
         /// Home → /1 … /n, each with one image of its own.
         func smallSite(_ pages: Int) {
-            server.on("example.com/", .html((1...pages).map { "<a href='/\($0)'>\($0)</a>" }.joined()))
+            smallSiteHome(pages)
             for page in 1...pages {
                 server.on("example.com/\(page)", .html("<title>Page \(page)</title><img src=/\(page).png>"))
                 server.on("example.com/\(page).png", .file("image \(page)", "image/png"))
