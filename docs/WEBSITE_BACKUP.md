@@ -1,0 +1,272 @@
+# Website backup ("Siti web") — design and work plan
+
+Status: approved design, implementation in stages on branch `card/261231-102152`.
+CLAUDE.md rules and invariants win over this document. If they conflict, stop and report.
+
+## Goal
+
+An optional feature that saves a full, read-only copy of a public website, with no credentials,
+complete and structured enough for an AI agent to rebuild one page, one section or the whole
+site later, even if the original is gone. The core is generic; a Squarespace adapter extracts
+the richer data Squarespace 7.0 exposes publicly. The first real target is a Squarespace 7.0 site
+of about 1,600 pages (about 1,400 in the sitemap, about 200 more reached by internal links,
+about 4,500 files, about 1 GB). **No site name is ever hard-coded, committed or used in fixtures:
+sites live in the user config; tests use `example.com` / `example.org` on a local mock server.**
+
+## Hard rules
+
+1. **Read-only.** Only `GET` and `HEAD`, only public pages. No login, cookies, API keys or saved
+   sessions. Never request a `/config` or `/api` path. Never submit a form. No code path writes to a
+   site. All network traffic of the feature goes through one type, `SafeFetcher`; a test proves
+   only GET and HEAD reach the mock server.
+2. **Public repository.** Never commit site content, real snapshots, panel exports, form data or
+   secrets. Fixtures are synthetic.
+3. **Never harm the Mac backup.** A crawl never runs inside `BackupEngine.run` or `prepareAndRun`,
+   never holds or waits for `DestinationLock`, never extends, blocks or fails a backup, never makes
+   a snapshot incomplete.
+4. **Be gentle.** One request at a time, ~1 request/second by default (`rate`), honouring
+   `robots.txt` (`Disallow` for our user agent or `*`, and `Crawl-delay` when larger than our delay).
+   On 429: honour `Retry-After` (seconds or HTTP date), otherwise back off starting at 60 s and
+   doubling (cap 15 min). After 5 consecutive 429s: stop, keep progress, resume later. Honest
+   User-Agent: `MacBackup4Dev/<version> (website backup; read-only)`. A previous fast crawl of the
+   target caused 429s and disrupted the owner's admin work: this rule is not negotiable.
+5. **Downloaded content is untrusted.** It is never executed except inside the isolated renderer
+   (below). Block path traversal, oversized files (default cap 200 MB per file, 5 GB per site), and
+   requests to private, loopback, link-local, multicast or unspecified addresses, checked on every
+   hop of a redirect and on the resolved addresses (DNS). Residual risk: DNS rebinding between the
+   check and the connection; documented, not solved.
+6. **No external dependencies.** Swift, Foundation, WebKit, Network, CryptoKit. `-warnings-as-errors`
+   stays on; macOS 14 target.
+
+## Architecture
+
+Two decoupled steps.
+
+1. `WebsiteCapture` crawls on its own schedule, in its own process (CLI `website backup`), into a
+   local archive:
+   `~/Library/Application Support/MacBackup4Dev/Websites/<site-id>/`
+   (not `~/.local/share`: it is in the default exclusions).
+2. `<site-id>/current/` is added as an ordinary backup source **after its first complete crawl**
+   (config re-read with `freshConfig()`, never the config loaded at launch). Hard links,
+   encryption, retention, NAS and the snapshot browser then work with no new storage code; history
+   comes from the snapshots.
+
+### Archive layout (inside `current/`)
+
+Paths never use names taken from the site. The user's exclusion patterns include `downloads`,
+`models`, `log`, `logs`, `sessions`, `backups`, `blobs`, `registry`, `tmp`, `temp`, `*.db`,
+`*.sqlite`, `*.old`, `*.bak`, `*.jsonl`, `*.log`, `*-cache`, `*-profile`, `dist`, … A page at
+`/downloads` would vanish from the backup silently. Therefore:
+
+```
+current/
+  manifest.json            generation id, crawl start/end, counts, per-file SHA-256 list, adapter, tool version
+  site/                    robots.txt.txt, sitemap/*.xml.txt, navigation.json, redirects.json, languages.json,
+                           settings.json (public Squarespace website/websiteSettings/template), styles/, code.json
+  index.json               URL → page id, slug, title, parent, order, status (ok/404/offsite/removed)
+  pages/<id>/              id = first 32 hex of SHA-256(normalized URL)
+    raw.html.txt           raw HTML, unmodified
+    raw.json.txt           raw ?format=json, unmodified (Squarespace only)
+    page.json              normalized page (below)
+    shot-desktop.png, shot-mobile.png
+  assets/<aa>/<sha256>.<ext>  each file stored once; ext from a safe allow-list, else "bin"
+  assets.json              sha256 → original URLs, content type, size, uses (page id + block id)
+  removed/<YYYY-MM-DD>/pages/<id>/   pages gone from the site, moved here with the date, never deleted silently
+```
+
+Volatile values (crawl times, durations) live only in `manifest.json`. A test runs every path of a
+generated archive through the real `ExcludeFilter` (mandatory + the default config patterns) and
+fails on any excluded path. No `.sqlite`/`.db` files are used for data that must survive.
+
+### Unchanged files stay byte-identical
+
+Raw HTML/JSON may carry values that change on every request. For each file we compute a
+*normalized fingerprint* (raw bytes with known volatile fields masked: nonces, CSRF/crumb tokens,
+render timestamps, cache-busters; the adapter lists them). If the fingerprint equals the previous
+crawl's, the previous file is kept byte-for-byte with its mtime. So `HardLinker` (size + mtime)
+reuses it in the next snapshot. A second crawl of an unchanged site rewrites nothing except
+`manifest.json`.
+
+### Staging and swap
+
+- The crawl writes to `<site-id>/staging/` (outside the configured source). Unchanged files are
+  hard-linked from `current/` into `staging/` (same volume). Never a clone flag, never `copyfile`
+  with `COPYFILE_CLONE`.
+- Progress is saved in `staging/.progress.json` (queue, done set, failures, 429 state) so an
+  interrupted crawl resumes (`--resume`, and automatically next time). `current/` is untouched
+  until the swap.
+- At the end: validation (counts, page-count drop check, manifest), then one atomic directory
+  exchange `renamex_np(staging, current, RENAME_SWAP)`; the old tree becomes `previous/` and is
+  removed after the next successful swap.
+- The swap is postponed while a Mac backup is running (status file `running` or a live
+  `BackupLockFile` holder) and retried every minute for up to 6 hours; the crawl never takes or
+  waits on `DestinationLock`. If a backup starts inside the swap instant, `manifest.json`
+  (generation + per-file hashes) lets `website verify --snapshot S` detect a mixed copy.
+- **Page-count drop:** if a crawl finds more than 5% fewer pages than the last complete one, the
+  swap is refused, `current/` is kept, the staging is kept for inspection, and a warning is raised
+  (status + notification in the app).
+
+### Crawl
+
+- Seeds: `robots.txt` (sitemaps listed there), `/sitemap.xml` (and sitemap indexes), the home page.
+- Discovery: internal links (`a[href]`, canonical, hreflang alternates, pagination), same host and
+  `www`/apex variant only; asset references (img/srcset/source, link rel=stylesheet/icon/preload,
+  script src, CSS `url()`, `@font-face`, PDFs and other files linked).
+- Assets from the site's CDN hosts are allowed (adapter-provided allow-list, e.g. Squarespace CDN
+  hosts); other third-party hosts are recorded as embeds, not downloaded.
+- Old links returning 404 or leaving the site are reported in `index.json`, never fatal.
+- Malformed HTML/JSON is recorded as a page warning, never fatal.
+- `--only PATH` limits the crawl to a path prefix; `--max-pages N` limits page count (used for the
+  first live run: 10 pages).
+
+### Squarespace adapter
+
+Detects Squarespace (generator meta, `Static.SQUARESPACE_CONTEXT`). Adds:
+- `?format=json` per page (raw kept), from which: item body, tags, categories, author, dates,
+  SEO/social fields, collection type, excerpt, featured image.
+- Public site settings from the JSON (`website`, `websiteSettings`, `template`), no panel data.
+- Blocks from the HTML: ordered list with type, id, grid position, text as HTML and Markdown,
+  links, embeds, images (alt, caption, focal point), buttons, form fields as a visitor sees them.
+  Most block settings are not in public HTML: record `"settings": null, "settingsKnown": false`.
+  Never guess.
+- Images fetched with `?format=original`; verify full resolution against the srcset widths and
+  record the result.
+- Volatile-field list for fingerprints.
+
+### `page.json` (normalized)
+
+title, url, slug, collection + type, dates (published/updated as given), author, tags,
+categories, excerpt, SEO (title, description, canonical, robots), social (og/twitter), featured
+image, language and alternates, ordered `blocks[]`, links, embeds, asset references (sha256), and
+`unknown[]`: every field the public site does not give.
+
+### Screenshots (isolated renderer)
+
+WKWebView with `WKWebsiteDataStore.nonPersistent()`, rendering the **archived** HTML with a
+`WKContentRuleList` that blocks every network load except the local archive (assets are rewritten
+to local files in a temporary render copy; nothing outside the archive loads). JavaScript runs
+only inside WebKit's sandboxed web content process, with the network blocked, so page scripts
+cannot send requests, post forms or ping analytics. Desktop 1440 px and mobile 390 px, full page.
+Retaken only when the page fingerprint changed. Known limit: lazy-loaded images and third-party
+widgets may render incomplete; recorded per page in `unknown[]`/GAPS.
+
+### Panel kit (level 2, optional, manual)
+
+The public site cannot give panel settings, custom CSS source, exact code-injection fields,
+drafts, password-protected pages, block settings, form notification targets, domains/DNS,
+permissions or form responses. The UI and README say so plainly; never "complete" for it.
+
+`website import-panel <folder> --site NAME` accepts:
+
+```
+panel-kit/
+  manifest.json        date, who captured it, sections with status
+  site-settings.json   language, time zone, SEO, social, blog, cookies
+  design/              custom CSS, site styles, screenshots
+  code-injection/      header, footer, lock page, per-page
+  pages/               per-page settings, hidden and draft pages
+  forms.json           fields, storage, notification address; NO responses
+  redirects.txt        URL mappings
+  domains.json         domains and DNS records
+  integrations.json    connected services, names only
+  exports/             official exports (e.g. Squarespace XML)
+```
+
+Validated on import; each section shown as captured / partial / missing / older than 90 days.
+Tokens, passwords and private keys are detected, redacted, and listed where they must be re-entered.
+Form responses and donor data are refused. Accepted only if the backup destination is encrypted,
+or after explicit confirmation (`--confirm-unencrypted`).
+
+### Rebuild export
+
+`website export [NAME] [--page PATH | --section PATH | --all] [--snapshot S] --to DIR` writes a
+self-contained folder: `REBUILD.md` (dependency order: settings, design and CSS, fonts and logo,
+assets, collections, pages, blog posts, navigation, forms, code injection, redirects, SEO, domain
+last; checkpoints; human approval before publishing), `site.json`, `pages/<slug>/page.json` with
+HTML, Markdown, screenshots and only the needed assets (readable names here only), per-page
+`acceptance.json` (text, links, image count, alt text, SEO, reference screenshot), `GAPS.md`
+(everything unknown, no invented values), platform-neutral content, optional WordPress WXR for
+blog posts marked EXPERIMENTAL. The app never writes to the site.
+
+### Offline preview
+
+`website preview` serves an archive (or a snapshot's copy) on `127.0.0.1` only (Network
+`NWListener`), with third-party scripts removed.
+
+## Interface
+
+CLI (style of `CLIHandler`):
+
+```
+website add <url> [--name NAME]        website list | remove <NAME>
+website backup [NAME] [--resume] [--rate N] [--only PATH] [--max-pages N] [--scheduled]
+website status [NAME]                  website verify [NAME] [--snapshot S]
+website diff [NAME] --from S --to S    website preview [NAME] [--snapshot S]
+website import-panel <folder> --site NAME
+website export [NAME] [--page PATH | --section PATH | --all] [--snapshot S] --to DIR
+```
+
+`--scheduled` skips on battery (like scheduled backups). Weekly by default, own LaunchAgent label
+(`ScheduleManager` is tied to one label: add a second, parameterised registration, do not reuse it).
+
+UI (Italian, small, consistent with the app): a "Siti web" section with add site, last complete
+copy, pages and files saved, warnings, "Esegui ora", "Sospendi", schedule, "Esporta per
+ricostruire". Always two states: "Contenuti pubblici" and "Impostazioni del pannello". UI work
+follows the `apple-designer` skill and the popover rules in CLAUDE.md (check with `measure-menu`).
+
+Config: the hand-written TOML parser has no `[[tables]]`. One section per site:
+
+```
+[website.<name>]
+url = "https://example.com"
+rate = 1.0
+schedule = "weekly"
+enabled = true
+```
+
+Older configs without such sections behave exactly as before: no crawl, no network request, no
+new folder. `ConfigManager` must round-trip the sections.
+
+## Tests
+
+All against a local mock HTTP server (`MockSiteServer`, in-process, 127.0.0.1). The private-address
+policy is strict by default and can be relaxed **only** through an injected test boundary, never
+from config. Cover: 429 with and without Retry-After, timeouts, resume, atomic swap, a Mac backup
+running during a crawl (backup result unchanged, swap postponed), unchanged files hard-linked
+across two snapshots, page-count drop, redirects off-site and to private addresses, 404s,
+malformed JSON, path traversal, Unicode and case collisions, duplicate assets, secret redaction,
+export of one page and of the whole site, every archive path vs `ExcludeFilter`, and proof that
+only GET and HEAD are ever sent. Register new tests in `tests/TestRunner.swift` under a `Website.`
+prefix; `./run-tests.sh Website.` runs them.
+
+Test venue: locally only targeted runs (`nice -n 19 ./run-tests.sh Website.`); the full suite runs
+in GitHub CI on the branch.
+
+## Stages (one or more small commits each; build + targeted tests green before the next)
+
+1. **Config and archive**: `[website.*]` parse/write round-trip; `WebsiteArchive` (layout, ids,
+   asset store, manifest, fingerprints, staging with hard-link carry-over, swap with backup
+   postponement, removed/, page-drop guard); exclusion test.
+2. **Crawler**: `SafeFetcher` (GET/HEAD only, no cookies/cache, address policy, redirects, size
+   caps, rate, robots, 429 policy), `WebsiteCrawler` (seeds, discovery, resume, `--only`,
+   `--max-pages`), `MockSiteServer`, tests.
+3. **Squarespace adapter**: detection, JSON, blocks, images original, volatile fields, `page.json`.
+   → **Live run gate: Roberto approves a 10-page run before any request to a real site.**
+4. **Screenshots**: isolated renderer, change-only retakes.
+5. **CLI**: all `website` commands, second LaunchAgent, `--scheduled` battery skip.
+6. **UI**: "Siti web" section.
+7. **Panel kit**: import, validation, redaction, encryption gate.
+8. **Export**: rebuild package, acceptance, GAPS, WXR experimental, preview server.
+
+Then README + CLAUDE.md updates. → **Full crawl gate: Roberto approves; run at night.**
+No merge, tag or release without Roberto's explicit OK.
+
+## Done means
+
+- One verified full archive, inside a normal complete Mac snapshot.
+- A second crawl that rewrites nothing that did not change.
+- Interrupt and resume proven; a Mac backup during a crawl proven unaffected.
+- Rebuild drill: export one blog post and one complex page; a fresh agent rebuilds both as local
+  HTML using only the export folder; compared with the screenshots; honest report of what could
+  not be rebuilt.
+- `GAPS.md` reviewed with Roberto.
