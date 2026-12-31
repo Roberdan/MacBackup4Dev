@@ -128,7 +128,8 @@ final class WebsitePageRewriter {
         }
         guard attributes != tag.attributes else { return nil }
         let list = attributes.sorted { $0.key < $1.key }.filter { !$0.key.contains(where: { "\"'<>=`".contains($0) }) }
-        return "<\(tag.name)" + list.map { " \($0.key)=\"\(Self.escape($0.value))\"" }.joined() + ">"
+        let written: [String] = list.map { " \($0.key)=\"\(Self.escape($0.value))\"" }
+        return "<\(tag.name)\(written.joined())>"
     }
 
     private static func escape(_ text: String) -> String {

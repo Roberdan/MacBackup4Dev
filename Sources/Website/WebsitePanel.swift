@@ -93,7 +93,9 @@ struct WebsitePanel: Codable, Equatable {
         case .captured: state = "raccolta"
         case .partial: state = "parziale"
         }
-        return state + (section.date.map { " il \(day($0))" } ?? "") + (section.isOld(now: now) ? ", più vecchia di 90 giorni" : "")
+        let date: String = section.date.map { " il \(day($0))" } ?? ""
+        let age: String = section.isOld(now: now) ? ", più vecchia di 90 giorni" : ""
+        return "\(state)\(date)\(age)"
     }
 
     func needsLook(now: Date) -> Bool { sections.contains { $0.status != .captured || $0.isOld(now: now) } }

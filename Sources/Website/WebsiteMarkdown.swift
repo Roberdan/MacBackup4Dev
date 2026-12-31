@@ -195,7 +195,10 @@ struct WebsiteMarkdown {
             if !text.isEmpty { put(text); separate(2) }
             let rows = tables.removeLast().filter { !$0.isEmpty }
             if let columns = rows.map(\.count).max() {
-                var lines = rows.map { "| " + ($0 + Array(repeating: "", count: columns - $0.count)).joined(separator: " | ") + " |" }
+                var lines: [String] = rows.map { row -> String in
+                    let cells: [String] = row + [String](repeating: "", count: columns - row.count)
+                    return "| \(cells.joined(separator: " | ")) |"
+                }
                 lines.insert("|" + String(repeating: " --- |", count: columns), at: 1)
                 put(lines.joined(separator: "\n"))
             }

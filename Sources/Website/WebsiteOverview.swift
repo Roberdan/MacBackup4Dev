@@ -116,7 +116,8 @@ struct WebsiteOverview: Identifiable, Equatable {
         switch activity {
         case .none: return isRunning ? "Copia in partenza…" : nil
         case .reading(let done, let queued, let until):
-            return "Copia in corso: " + read(done, queued) + (until.map { ". Il sito chiede di aspettare fino al \(Self.date($0))" } ?? "")
+            let wait: String = until.map { ". Il sito chiede di aspettare fino al \(Self.date($0))" } ?? ""
+            return "Copia in corso: \(read(done, queued))\(wait)"
         case .finishing: return "Copia in corso: pagine lette, preparo file e immagini"
         case .waitingForBackup: return "Copia pronta: aspetta la fine del backup del Mac"
         case .ready: return "Copia pronta, non ancora al suo posto: premi «Riprendi»"

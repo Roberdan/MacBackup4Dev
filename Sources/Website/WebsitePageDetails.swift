@@ -119,9 +119,16 @@ struct WebsitePageDetails: Codable, Equatable {
                 guard (entry["@type"].strings ?? [entry["@type"].string ?? ""]).contains(where: articles.contains) else { continue }
                 published = published ?? entry["datePublished"].string
                 updated = updated ?? entry["dateModified"].string
-                author = author ?? entry["author"]["name"].string ?? entry["author"].array?.first?["name"].string ?? entry["author"].string
-                tags = tags ?? entry["keywords"].strings
-                    ?? entry["keywords"].string?.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+                if author == nil {
+                    let value: WebsiteJSONValue = entry["author"]
+                    let first: String? = value.array?.first?["name"].string
+                    author = value["name"].string ?? first ?? value.string
+                }
+                if tags == nil {
+                    let value: WebsiteJSONValue = entry["keywords"]
+                    let list: [String]? = value.string?.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+                    tags = value.strings ?? list
+                }
                 categories = categories ?? entry["articleSection"].strings ?? entry["articleSection"].string.map { [$0] }
             }
         }

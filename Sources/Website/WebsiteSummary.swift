@@ -152,7 +152,11 @@ struct WebsiteSummary {
             if tag.name == "a" {
                 let range = html.subtree(node)
                 let text = html.plainText(range)
-                let title = !text.isEmpty ? text : tag["aria-label"] ?? range.lazy.compactMap { html.tag($0)?["alt"] }.first { !$0.isEmpty } ?? ""
+                var title: String = text
+                if title.isEmpty {
+                    let alt: String? = range.lazy.compactMap { html.tag($0)?["alt"] }.first { !$0.isEmpty }
+                    title = tag["aria-label"] ?? alt ?? ""
+                }
                 let isPlaceholder = tag["href"].map { $0.hasPrefix("#") } ?? true
                 let url = isPlaceholder ? nil : WebsiteMarkdown.target(tag["href"], source.base)
                 if url != nil || (!title.isEmpty && open.last?.hasTitle == false) { add(title, url) }
@@ -208,9 +212,16 @@ struct WebsiteSummary {
                 return WebsiteLanguages.Version(language: alternate.language, url: url?.absolute ?? alternate.url, page: page)
             })
         }).filter { Set($0.map(\.url)).count > 1 }
-        let sorted = versions.map { $0.sorted { ($0.language, $0.url) < ($1.language, $1.url) } }
-            .sorted { $0.map(\.url).lexicographicallyPrecedes($1.map(\.url)) || ($0.map(\.url) == $1.map(\.url) && $0.map(\.language).lexicographicallyPrecedes($1.map(\.language))) }
-        let counts = Dictionary(pages.compactMap { $0.page.language }.map { ($0, 1) }, uniquingKeysWith: +)
+        let inside: [[WebsiteLanguages.Version]] = versions.map { group in
+            group.sorted { ($0.language, $0.url) < ($1.language, $1.url) }
+        }
+        let sorted: [[WebsiteLanguages.Version]] = inside.sorted { first, second in
+            let urls: ([String], [String]) = (first.map(\.url), second.map(\.url))
+            if urls.0 != urls.1 { return urls.0.lexicographicallyPrecedes(urls.1) }
+            return first.map(\.language).lexicographicallyPrecedes(second.map(\.language))
+        }
+        var counts: [String: Int] = [:]
+        for item in pages { if let language = item.page.language { counts[language, default: 0] += 1 } }
         return .init(main: first.language, pages: counts, translations: sorted,
                      unknown: sorted.isEmpty ? [.init(field: "translations", reason: .missing)] : [])
     }

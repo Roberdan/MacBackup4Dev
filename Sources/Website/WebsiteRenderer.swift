@@ -97,7 +97,8 @@ final class WebsiteRenderer: WebsiteCamera {
         func rule(_ filter: String, _ action: String) -> [String: Any] {
             ["trigger": ["url-filter": filter, "url-filter-is-case-sensitive": true], "action": ["type": action]]
         }
-        let rules = [rule(".*", "block")] + ["^" + path, "^data:", "^blob:"].map { rule($0, "ignore-previous-rules") }
+        let allowed: [String] = ["^" + path, "^data:", "^blob:"]
+        let rules: [[String: Any]] = [rule(".*", "block")] + allowed.map { rule($0, "ignore-previous-rules") }
         return String(decoding: try JSONSerialization.data(withJSONObject: rules), as: UTF8.self)
     }
 

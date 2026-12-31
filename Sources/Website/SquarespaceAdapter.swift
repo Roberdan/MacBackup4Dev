@@ -41,7 +41,9 @@ struct SquarespaceAdapter: WebsiteAdapter {
     ]
 
     func extraFiles(for page: WebsiteURL) -> [String: WebsiteURL] {
-        WebsiteURL(page.absolute + (page.hasQuery ? "&" : "?") + "format=json").map { [Self.json: $0] } ?? [:]
+        let mark: String = page.hasQuery ? "&" : "?"
+        guard let url = WebsiteURL("\(page.absolute)\(mark)format=json") else { return [:] }
+        return [Self.json: url]
     }
 
     /// Images are served in the size asked by `format`: the original, then the widest, then the default.
@@ -54,7 +56,10 @@ struct SquarespaceAdapter: WebsiteAdapter {
         let isImage = ["jpg", "jpeg", "png", "gif", "webp", "avif", "svg", "ico", "bmp", "tif", "tiff", "heic"].contains(ext)
         guard isSized || isImage || (file.authority == Self.imageHost && !WebsiteLayout.assetExtensions.contains(ext)) else { return [file] }
         let rest = query.filter { !$0.hasPrefix("format=") }
-        func address(_ query: [String]) -> WebsiteURL? { WebsiteURL(parts[0] + (query.isEmpty ? "" : "?" + query.joined(separator: "&"))) }
+        func address(_ query: [String]) -> WebsiteURL? {
+            let end: String = query.isEmpty ? "" : "?" + query.joined(separator: "&")
+            return WebsiteURL(parts[0] + end)
+        }
         return [address(rest + ["format=original"]), address(rest + ["format=2500w"]), address(rest)].compactMap { $0 }
     }
 
@@ -89,9 +94,13 @@ struct SquarespaceAdapter: WebsiteAdapter {
         // Some 7.0 templates keep blocks (a banner) outside the main part.
         if root == nil, let main = place {
             let range = html.subtree(main)
-            let isOutside = html.all.contains { node in
-                !range.contains(node) && html.tag(node).map(isBlock) == true
-                    && !html.ancestors(node).contains { html.tag($0).map { WebsiteBlockReader.chrome.contains($0.name) || $0["id"] == "footer" || $0["id"] == "header" } ?? false }
+            func isChrome(_ node: Int) -> Bool {
+                guard let tag = html.tag(node) else { return false }
+                return WebsiteBlockReader.chrome.contains(tag.name) || tag["id"] == "footer" || tag["id"] == "header"
+            }
+            let isOutside = html.all.contains { node -> Bool in
+                guard !range.contains(node), let tag = html.tag(node), isBlock(tag) else { return false }
+                return !html.ancestors(node).contains(where: isChrome)
             }
             if isOutside { place = html.first(in: html.all) { $0.name == "body" } }
         }
@@ -100,7 +109,7 @@ struct SquarespaceAdapter: WebsiteAdapter {
 
     private func block(_ node: Int, _ reader: WebsiteBlockReader, _ source: WebsitePageSource, _ areas: [String: [String: String]]) -> WebsiteBlock {
         let html = source.html, tag = html.tag(node)!, range = html.subtree(node)
-        let classes = tag["class"]?.split(whereSeparator: \.isWhitespace).map(String.init) ?? []
+        let classes: [String] = Self.classes(tag)
         let content = html.first(in: range) { $0.has("sqs-block-content", in: "class") } ?? node
         var block = reader.block(Self.type(tag, classes), range, html: html.source(html.nodes[content].inner).trimmingCharacters(in: .whitespacesAndNewlines))
         block.id = tag["id"]
@@ -139,11 +148,16 @@ struct SquarespaceAdapter: WebsiteAdapter {
         return block
     }
 
+    private static func classes(_ tag: WebsiteHTML.Tag?) -> [String] {
+        tag?["class"]?.split(whereSeparator: \.isWhitespace).map(String.init) ?? []
+    }
+
     /// `sqs-block-image` → image. The newer components share one class and say their name apart.
     private static func type(_ tag: WebsiteHTML.Tag, _ classes: [String]) -> String {
         if let name = tag["data-definition-name"]?.split(separator: ".").last { return name.lowercased() }
-        let name = classes.first { $0.hasPrefix("sqs-block-") && $0 != "sqs-block-website-component" }.map { String($0.dropFirst(10)) }
-            ?? classes.first { $0.hasSuffix("-block") && $0 != "sqs-block" && $0 != "fe-block" }.map { String($0.dropLast(6)) }
+        let own: String? = classes.first { $0.hasPrefix("sqs-block-") && $0 != "sqs-block-website-component" }
+        let other: String? = classes.first { $0.hasSuffix("-block") && $0 != "sqs-block" && $0 != "fe-block" }
+        let name: String? = own.map { String($0.dropFirst(10)) } ?? other.map { String($0.dropLast(6)) }
         return name == "html" ? "text" : name ?? "unknown"
     }
 
@@ -221,10 +235,10 @@ struct SquarespaceAdapter: WebsiteAdapter {
         let json = Self.json(source)
         let context = Self.context(source.html) ?? .null
         let body = source.html.tags.first { $0.name == "body" }
-        let classes = body?["class"]?.split(whereSeparator: \.isWhitespace).map(String.init) ?? []
+        let classes: [String] = Self.classes(body)
         let collection = json.flatMap { $0["collection"].isNull ? nil : $0["collection"] } ?? context["collection"]
-        let type = json?["collection"]["typeName"].string
-            ?? classes.first { $0.hasPrefix("collection-type-") }.map { String($0.dropFirst(16)) }
+        let typeClass: String? = classes.first { $0.hasPrefix("collection-type-") }
+        let type: String? = json?["collection"]["typeName"].string ?? typeClass.map { String($0.dropFirst(16)) }
         if !collection.isNull || type != nil {
             page.collection = .init(id: collection["id"].string, type: type, title: collection["title"].string,
                                     url: collection["fullUrl"].string.flatMap(source.url.resolve)?.absolute)

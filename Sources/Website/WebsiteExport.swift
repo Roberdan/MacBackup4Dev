@@ -70,7 +70,8 @@ final class WebsiteExport {
         let folder = folder.standardizedFileURL
         let parent = folder.deletingLastPathComponent()
         guard let real = realPath(parent.path) else { throw WebsiteExportError.noParent(parent.path) }
-        let path = (realPath(folder.path) ?? (real == "/" ? "" : real) + "/" + folder.lastPathComponent).lowercased()
+        let start: String = real == "/" ? "" : real
+        let path: String = (realPath(folder.path) ?? "\(start)/\(folder.lastPathComponent)").lowercased()
         for place in options.forbidden {
             guard let inside = realPath(place.path)?.lowercased() else { continue }
             if path == inside || path.hasPrefix(inside + "/") { throw WebsiteExportError.targetInside(place.path) }
@@ -152,7 +153,11 @@ final class WebsiteExport {
     private func find(_ path: String) -> WebsitePage? {
         guard let url = address(path) else { return nil }
         if let page = copy[url.id] { return page }
-        let same = copy.pages.filter { WebsiteURL($0.url).map { Self.folded($0.pathAndQuery) } == Self.folded(url.pathAndQuery) }
+        let wanted: String = Self.folded(url.pathAndQuery)
+        let same = copy.pages.filter { page in
+            guard let other = WebsiteURL(page.url) else { return false }
+            return Self.folded(other.pathAndQuery) == wanted
+        }
         return same.count == 1 ? same[0] : nil
     }
 
@@ -262,7 +267,10 @@ final class WebsiteExport {
         case .array(let list): return .array(list.map { withFiles($0, from: start) })
         case .object(var object):
             object = object.mapValues { withFiles($0, from: start) }
-            if let sha256 = object["sha256"]?.string { object["file"] = (placed[sha256] ?? nil).map { .string(start + $0) } ?? .null }
+            if let sha256 = object["sha256"]?.string {
+                let name: String? = placed[sha256] ?? nil
+                object["file"] = name.map { WebsiteJSONValue.string(start + $0) } ?? WebsiteJSONValue.null
+            }
             return .object(object)
         default: return value
         }
@@ -379,10 +387,17 @@ final class WebsiteExport {
             }
             text += block.embeds.filter { !text[0].contains($0) }.map { "Contenuto fornito da altri: <\($0)>" }
             if let form = block.form {
-                text.append((["Modulo:"] + form.fields.map { field in
-                    "- \(line(field.label ?? field.name ?? "campo senza nome")) (\(line(field.type))\(field.isRequired ? ", obbligatorio" : ""))"
-                        + (field.options.map { ": " + $0.map(line).joined(separator: ", ") } ?? "")
-                } + (form.submit.map { ["- pulsante: \(line($0))"] } ?? [])).joined(separator: "\n"))
+                // In small steps: as one expression, the compiler of Xcode 16 gives up on it.
+                var rows: [String] = ["Modulo:"]
+                for field in form.fields {
+                    let name: String = line(field.label ?? field.name ?? "campo senza nome")
+                    let required: String = field.isRequired ? ", obbligatorio" : ""
+                    var row: String = "- \(name) (\(line(field.type))\(required))"
+                    if let options = field.options { row += ": " + options.map(line).joined(separator: ", ") }
+                    rows.append(row)
+                }
+                if let submit = form.submit { rows.append("- pulsante: \(line(submit))") }
+                text.append(rows.joined(separator: "\n"))
             }
             let written = text.filter { !$0.isEmpty }.joined(separator: "\n\n")
             if !written.isEmpty { parts.append(written) }
@@ -414,7 +429,8 @@ final class WebsiteExport {
             let isOwn = url.map(copy.isOwn) ?? false
             if isOwn { entry["page"] = text(url.flatMap(folder)) }
             if let file = url.flatMap({ files[$0.secured.absolute] }) { entry["file"] = .string(file) }
-            links[url == nil ? "other" : isOwn ? "internal" : "external"]!.append(.object(entry))
+            let kind: String = url == nil ? "other" : isOwn ? "internal" : "external"
+            links[kind]!.append(.object(entry))
         }
         let images = details.blocks.flatMap(\.images)
         func reference(_ screen: WebsiteScreen) -> WebsiteJSONValue {
@@ -422,19 +438,27 @@ final class WebsiteExport {
             return .object(["file": .string(file), "width": number(shot.width), "height": number(shot.height), "isCut": .bool(shot.isCut),
                             "imagesNotLoaded": number(shot.imagesNotLoaded)])
         }
-        return .object([
+        // One part at a time: a single nested literal is slow to compile.
+        let plainText: [String: WebsiteJSONValue] = ["plain": .string(plain), "sha256": .string(WebsiteHash.hex(Data(plain.utf8))), "words": number(words.count)]
+        let pictures: [WebsiteJSONValue] = images.map { image -> WebsiteJSONValue in
+            let address: String = WebsiteURL(image.url)?.secured.absolute ?? ""
+            return .object(["file": text(files[address]), "url": .string(image.url), "alt": text(image.alt), "caption": text(image.caption)])
+        }
+        let forms: [WebsiteJSONValue] = details.blocks.compactMap(\.form).map { form -> WebsiteJSONValue in
+            .object(["fields": number(form.fields.count), "submit": text(form.submit)])
+        }
+        let social: [String: WebsiteJSONValue] = details.social.mapValues { WebsiteJSONValue.string($0) }
+        let seo: [String: WebsiteJSONValue] = [
+            "title": text(details.seoTitle), "description": text(details.seoDescription ?? details.description),
+            "canonical": text(details.canonical), "robots": text(details.robots), "language": text(details.language), "social": .object(social),
+        ]
+        let all: [String: WebsiteJSONValue] = [
             "version": .int(1), "url": .string(details.url), "title": .string(details.title), "itemTitle": text(details.itemTitle),
-            "text": .object(["plain": .string(plain), "sha256": .string(WebsiteHash.hex(Data(plain.utf8))), "words": number(words.count)]),
-            "headings": .array(headings), "links": .object(links.mapValues { .array($0) }),
-            "images": .object(["count": number(images.count), "items": .array(images.map {
-                .object(["file": text(files[WebsiteURL($0.url)?.secured.absolute ?? ""]), "url": .string($0.url), "alt": text($0.alt), "caption": text($0.caption)])
-            })]),
-            "forms": .array(details.blocks.compactMap(\.form).map { .object(["fields": number($0.fields.count), "submit": text($0.submit)]) }),
-            "seo": .object(["title": text(details.seoTitle), "description": text(details.seoDescription ?? details.description),
-                            "canonical": text(details.canonical), "robots": text(details.robots), "language": text(details.language),
-                            "social": .object(details.social.mapValues { .string($0) })]),
+            "text": .object(plainText), "headings": .array(headings), "links": .object(links.mapValues { WebsiteJSONValue.array($0) }),
+            "images": .object(["count": number(images.count), "items": .array(pictures)]), "forms": .array(forms), "seo": .object(seo),
             "reference": .object(["desktop": reference(.desktop), "mobile": reference(.mobile)]),
-        ])
+        ]
+        return .object(all)
     }
 
     // MARK: - The site

@@ -116,8 +116,9 @@ struct WebsiteSecrets {
             return (.array(clean), findings)
         case .object(let object):
             // {"name": "API_KEY", "value": "…"}: the name of the value is beside it.
-            let label = ["name", "key", "label", "field", "id"].lazy.compactMap { object[$0]?.string }
-                .first { Self.isKeyLike(Self.words($0)) } ?? key.flatMap { Self.isKeyLike(Self.words($0)) ? $0 : nil }
+            func isKeyLike(_ text: String) -> Bool { Self.isKeyLike(Self.words(text)) }
+            let names: [String] = ["name", "key", "label", "field", "id"].compactMap { object[$0]?.string }
+            let label: String? = names.first(where: isKeyLike) ?? key.flatMap { isKeyLike($0) ? $0 : nil }
             var clean: [String: WebsiteJSONValue] = [:], findings: [Finding] = []
             for name in object.keys.sorted() {
                 let (safe, inName) = redact(name, isProse: false)

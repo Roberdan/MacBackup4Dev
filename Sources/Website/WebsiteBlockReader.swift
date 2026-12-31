@@ -200,8 +200,11 @@ struct WebsiteBlockReader {
             labels[target] = labels[target] ?? html.plainText(html.subtree(label))
         }
         func words(_ node: Int, _ tag: WebsiteHTML.Tag) -> String? {
-            let near = tag["id"].flatMap { labels[$0] }
-                ?? html.ancestors(node).prefix(8).first { html.tag($0)?.name == "label" }.map { html.plainText(html.subtree($0)) } ?? tag["aria-label"]
+            var near: String? = tag["id"].flatMap { labels[$0] }
+            if near == nil, let label = html.ancestors(node).prefix(8).first(where: { html.tag($0)?.name == "label" }) {
+                near = html.plainText(html.subtree(label))
+            }
+            near = near ?? tag["aria-label"]
             return near?.isEmpty == false ? near : nil
         }
         var choices: [String: Int] = [:]

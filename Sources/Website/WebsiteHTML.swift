@@ -463,9 +463,12 @@ struct WebsiteReferences {
         guard css.contains("(") || css.contains("@") else { return [] }
         let all = NSRange(css.startIndex..., in: css)
         let text = css.contains("/*") ? cssComment.stringByReplacingMatches(in: css, range: all, withTemplate: " ") : css
-        return cssAddress.matches(in: text, range: NSRange(text.startIndex..., in: text)).compactMap { match in
-            (1...5).lazy.compactMap { Range(match.range(at: $0), in: text) }.first.map { String(text[$0]) }
-        }.filter { !$0.isEmpty && !$0.hasPrefix("#") && !$0.lowercased().hasPrefix("data:") }
+        let matches = cssAddress.matches(in: text, range: NSRange(text.startIndex..., in: text))
+        let found: [String] = matches.compactMap { match -> String? in
+            let range: Range<String.Index>? = (1...5).lazy.compactMap { Range(match.range(at: $0), in: text) }.first
+            return range.map { String(text[$0]) }
+        }
+        return found.filter { !$0.isEmpty && !$0.hasPrefix("#") && !$0.lowercased().hasPrefix("data:") }
     }
 
     /// The same style sheet with other addresses; nil leaves one as it is.
@@ -475,7 +478,8 @@ struct WebsiteReferences {
         for match in cssAddress.matches(in: css, range: NSRange(css.startIndex..., in: css)) {
             guard let whole = Range(match.range, in: css), let group = (1...5).first(where: { match.range(at: $0).location != NSNotFound }),
                   let address = Range(match.range(at: group), in: css), let new = try replacement(String(css[address])) else { continue }
-            out += css[cursor..<whole.lowerBound] + (group > 3 ? "@import \"\(new)\"" : "url(\"\(new)\")")
+            out += css[cursor..<whole.lowerBound]
+            out += group > 3 ? "@import \"\(new)\"" : "url(\"\(new)\")"
             cursor = whole.upperBound
         }
         return out + css[cursor...]
