@@ -68,7 +68,7 @@ current/
     raw.html.txt           raw HTML, unmodified
     raw.json.txt           raw ?format=json, unmodified (Squarespace only)
     page.json              normalized page (below)
-    shot-desktop.png, shot-mobile.png
+    shot-desktop.jpg, shot-mobile.jpg
   assets/<aa>/<sha256>.<ext>  each file stored once; ext from a safe allow-list, else "bin"
   assets.json              sha256 → original URLs, content type, size, uses (page id + block id)
   removed/<YYYY-MM-DD>/pages/<id>/   pages gone from the site, moved here with the date, never deleted silently
@@ -380,15 +380,15 @@ No merge, tag or release without Roberto's explicit OK.
 - One screen at a time, and not one full-height picture: WebKit paints only the visible part of a page that is in no window, and a
   view as tall as the page would stretch everything sized in `vh`. Fixed elements are drawn once, in the first screen.
 - No window also means no animation frames: `requestAnimationFrame` is played by a timer.
-- Videos and sounds are left out (`screenshots.media`), frames are empty boxes, a page over 30,000 px is cut (`screenshots.bottom`).
+- Videos and sounds are left out (`screenshots.media`), frames are empty boxes, a page over 16,000 px is cut (`screenshots.bottom`).
 - `page.json` has `screenshots` (hash of the page and its files, sizes, images not loaded, hosts left out); `unknown[]` has a
   `screenshots.*` entry for each thing missing. A failed picture is a warning of the page and is tried again at the next crawl.
 - Three failed pages in a row: a blank page is tried; if it fails too, no more pictures in that crawl. The same under 5 GB free.
 - A changed page without a new picture (`--no-screenshots`, a failure) loses the old one: it would show something else.
 - The renderer needs the main thread and a graphical session. In the app, run the crawl as a separate `website backup` process.
 - WebKit keeps a small list of trackers from Apple in `~/Library/WebKit/<bundle id>/`. The tests give it a temporary home.
-- To check at the first live run: size of the pictures (PNG, two per page: they may weigh more than the site, and are not
-  in the 5 GB limit of the crawl), time per page, and pages whose content is inside an element that scrolls by itself (only
+- To check at the first live run: size of the pictures (two per page, not in the 5 GB limit of the crawl; measured in
+  "fix 2" below), time per page, and pages whose content is inside an element that scrolls by itself (only
   the first screen is drawn).
 
 ## Implementation notes (stage 6)
@@ -453,3 +453,21 @@ No merge, tag or release without Roberto's explicit OK.
 - WXR: every article is a draft, dates are in UTC, pictures keep the address of the site, embeds are left out.
 - The window starts both as `website …` processes. An app update waits for an export, not for a preview, which ends with the app (`--parent`).
 - Not tried: an import in a real WordPress; the export of a site of 1,600 pages (time and size); a rebuild by a fresh agent ("Done means").
+
+## Implementation notes (fix 2)
+
+Found on the first live copy (10 pages of a Squarespace 7.0 site), measured on a temporary copy of it, with no request to the site.
+
+- **The blank images were loaded, but transparent.** `data-src` already became `src`; the style sheet keeps those images at
+  `opacity: 0` until a script adds the class `loaded`, and here that script is served by others, so it is not in the copy.
+  `WebsitePageRewriter` now gives the image the class (`loaded`, and `lazyloaded` of lazysizes) when its file is in the archive.
+  Pictures, export and preview share it. `raw.html.txt` is never touched.
+- `data-image` is used when `data-src` is missing or not in the archive; `data-src` wins over a `src` that only fills the place.
+  An image that is not in the archive stays blank.
+- **Header and top photograph were missing from the article pages**: they fade in, and in a web view without a window an animation
+  moves only while a picture is taken. Before each screen is drawn, animations are brought to their end; endless ones are taken away.
+- **Pictures are JPEG, quality 0.8, at most 16,000 px high.** The 20 pictures went from 158 MB to 36 MB, 1.8 MB on average. Pages that
+  are walls of photographs still reach 3 to 6 MB on the desktop screen. A cut is `isCut`, `screenshots.bottom` and a warning in `page.json`.
+- An unchanged page keeps the same file, as before. `WebsiteScreenshots.version` is 2: the next crawl takes every picture again, once,
+  and removes the PNG files. Copies and snapshots that have them can still be verified and exported.
+- Not covered: an image hidden by a class with another name; videos, which stay empty boxes.

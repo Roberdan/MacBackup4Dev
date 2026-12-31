@@ -335,7 +335,7 @@ never contacts the site. It never writes over an existing folder.
 - `REBUILD.md`: in which order to rebuild, with checkpoints; nothing is published without a person's yes.
 - `GAPS.md`: everything the copy does not know. Nothing is guessed.
 - `site.json`: public settings, menus, redirects, code found, pages and files.
-- `pages/<name>/`: the page as data, HTML (without scripts), Markdown, screenshots, and `acceptance.json`,
+- `pages/<name>/`: the page as data, HTML (without scripts), Markdown, screenshots (JPEG), and `acceptance.json`,
   what the rebuilt page must have.
 - `assets/`: only the files those pages use, with readable names. `panel/`: the imported settings, if any;
   do not publish it.
@@ -346,7 +346,8 @@ even the site's own, so menus and galleries driven by scripts stay still. A link
 the copy.
 
 **Limits.** Content drawn by scripts or served by others (videos, maps, donation widgets) is recorded as
-an address, not saved. Screenshots are taken with the network blocked and may miss it too. Fonts and
+an address, not saved. Screenshots are taken with the network blocked and may miss it too;
+they stop at 16,000 pixels of height. Fonts and
 pictures may have licences of their own: check them before using them elsewhere.
 
 ### A new Mac with another user name
