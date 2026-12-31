@@ -270,3 +270,24 @@ No merge, tag or release without Roberto's explicit OK.
   HTML using only the export folder; compared with the screenshots; honest report of what could
   not be rebuilt.
 - `GAPS.md` reviewed with Roberto.
+
+## Implementation notes (stage 1)
+
+- `site-id` is the page-id formula applied to the site's address, so it does not depend on the name
+  in the config. The normalized URL ignores http/https, `www.`, the default port, the fragment
+  and one final slash; case and the Unicode form of the path stay significant. Changing the formula
+  would orphan existing archives (a test fixes one value).
+- `rate` is limited to 2 requests/second. Invalid sections are kept in the file and reported by
+  `Config.websiteSites()`.
+- `.progress.json` stays in `staging/` until just after the exchange: it tells a crawl in progress
+  from an old copy after a crash. `.lock` and `.partial/` sit beside the trees, never in `current/`.
+- "Running" in the status file with a reachable destination and no live marker is a crashed
+  backup and does not postpone the exchange; with an unreachable destination it does.
+- Pages whose URL is in `failures` or still in `queue` are carried over, not treated as removed. For
+  `--only`, the crawler must call `carryPage` for every page outside the prefix, and `carry` for the
+  `site/` files it does not fetch again.
+- A removed page keeps the assets it used. Assets nobody uses any more leave `current/` (the
+  snapshots keep them). HTML and scripts linked as assets are stored as `.bin`.
+- A page drop over 5% can be accepted: `WebsiteStaging(acceptingRefused: true)` then
+  `finish(acceptDrop: true)`. The CLI and the app need a command for it, or a site that really
+  shrank would be refused at every crawl.
