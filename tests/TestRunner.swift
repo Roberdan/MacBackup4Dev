@@ -76,6 +76,7 @@ struct TestRunner {
         let website = WebsiteArchiveTests()
         let crawler = WebsiteCrawlerTests()
         let squarespace = WebsiteSquarespaceTests()
+        let websiteCLI = WebsiteCLITests()
         let homeRewrite = HomeRewriteTests()
         let optimization = BackupOptimizationTests()
         let ejection = EjectionTests()
@@ -426,6 +427,16 @@ struct TestRunner {
             ("Website.squarespace71", squarespace.test_fluidSite),
             ("Website.plainSite", squarespace.test_plainSite),
             ("Website.conditional", squarespace.test_unchangedFilesAreNotSentAgain),
+            ("Website.cliSettings", websiteCLI.test_addListRemove),
+            ("Website.cliDeleteArchive", websiteCLI.test_deletingAnArchiveIsExplicit),
+            ("Website.cliArguments", websiteCLI.test_wrongArgumentsAskNothing),
+            ("Website.cliFirstCompleteCopy", websiteCLI.test_onlyTheFirstCompleteCopyEntersTheMacBackup),
+            ("Website.cliScheduled", websiteCLI.test_scheduledRuns),
+            ("Website.cliStopAndResume", websiteCLI.test_stopSignalAndResume),
+            ("Website.cliPostponed", websiteCLI.test_stopWhileTheMacBackupRuns),
+            ("Website.cliDrop", websiteCLI.test_dropIsShownAndAccepted),
+            ("Website.cliSnapshots", websiteCLI.test_verifyAndDiffSnapshots),
+            ("Website.cliSchedule", websiteCLI.test_scheduleHasItsOwnJob),
             ("TreeSelection.protectionToggle", tree.test_protectionToggleIsIndependentAndConfirmed),
             ("TreeSelection.addCustomPathRejectsForbidden", tree.test_addCustomPathRejectsForbiddenPaths),
             ("BackupEngine.naming", backup.test_snapshotNaming),
