@@ -14,6 +14,7 @@ final class WebsiteScreenshotTests {
         var broken: Set<String> = []
         var isStopped = false
         var stopAfter = Int.max
+        var isCut = false
 
         func shoot(_ page: URL, on screen: WebsiteScreen, isCancelled: @escaping () -> Bool) throws -> WebsiteShot {
             let html = try String(contentsOf: page, encoding: .utf8)
@@ -21,7 +22,7 @@ final class WebsiteScreenshotTests {
             asked.append("\(name) \(screen)")
             if asked.count >= stopAfter { isStopped = true }
             if broken.contains(where: { html.contains($0) || $0.isEmpty }) { throw WebsiteCameraError.timedOut }
-            return WebsiteShot(png: Data("\(html.count) \(screen)".utf8), width: 1, height: 1)
+            return WebsiteShot(data: Data("\(html.count) \(screen)".utf8), width: 1, height: 1, isCut: isCut)
         }
     }
 
@@ -133,6 +134,49 @@ final class WebsiteScreenshotTests {
         }
     }
 
+    func test_lazyImagesAreShown() throws {
+        try withFolder { folder in
+            let archive = folder.appendingPathComponent("archive"), target = folder.appendingPathComponent("copy")
+            var assets: [String: WebsiteAsset] = [:]
+            var listed: [WebsitePageDetails.Asset] = [.init(url: "https://cdn.example.org/lost.png", sha256: nil)]
+            for name in ["photo", "small", "wait"] {
+                let asset = WebsiteAsset(sha256: WebsiteHash.hex(Data(name.utf8)), ext: "png", size: 1, contentType: "image/png", urls: [], uses: [])
+                let file = archive.appendingPathComponent(asset.path)
+                try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try Data(name.utf8).write(to: file)
+                assets[asset.sha256] = asset
+                listed.append(.init(url: "https://cdn.example.org/\(name).png", sha256: asset.sha256))
+            }
+            try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
+            func local(_ name: String) -> String { target.appendingPathComponent(WebsiteHash.hex(Data(name.utf8)) + ".png").absoluteString }
+            let (photo, small) = (local("photo"), local("small")), cdn = "https://cdn.example.org", shown = "class=\"loaded lazyloaded\""
+            let cases: [(html: String, has: [String], hasNot: [String])] = [
+                ("<img data-src='\(cdn)/photo.png' data-image='\(cdn)/photo.png' loading=lazy>", [" src=\"\(photo)\"", shown], ["loading"]),
+                ("<img data-image='\(cdn)/photo.png'>", [" src=\"\(photo)\"", shown], []),
+                ("<img data-src='\(cdn)/lost.png' data-image='\(cdn)/photo.png'>", [" src=\"\(photo)\"", shown], []),
+                ("<img src='\(cdn)/wait.png' data-src='\(cdn)/photo.png'>", [" src=\"\(photo)\""], []),
+                ("<img src='data:image/gif;base64,AA' data-src='\(cdn)/photo.png'>", [" src=\"\(photo)\""], []),
+                ("<img class='thumb lazyload' data-srcset='\(cdn)/small.png 100w, \(cdn)/lost.png 900w'>",
+                 [" srcset=\"\(small) 100w\"", "class=\"thumb loaded lazyloaded\""], []),
+                ("<picture><source data-srcset='\(cdn)/small.png 100w'></picture>", [" srcset=\"\(small) 100w\""], ["class"]),
+                // Not in the archive: nothing to show, and nobody to ask.
+                ("<img data-src='\(cdn)/lost.png' class=thumb>", ["class=\"thumb\""], [" src=", " srcset="]),
+                ("<img src='\(cdn)/photo.png' class=thumb>", [" src=\"\(photo)\"", "class=\"thumb\""], []),
+            ]
+            for test in cases {
+                let html = WebsiteHTML(Data("<html><body>\(test.html)".utf8)), url = WebsiteURL("https://example.com/")!
+                var page = WebsitePageDetails(url: url, html: html, references: WebsiteReferences(html, base: url))
+                page.assets = listed
+                try FileManager.default.removeItem(at: target)
+                try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
+                let index = try WebsiteRenderCopy.write(page, html, assets: assets, archive: archive, to: target).index
+                let text = try String(contentsOf: index, encoding: .utf8).components(separatedBy: "<body>").last!
+                try expect(test.has.allSatisfy(text.contains) && !test.hasNot.contains(where: text.contains) && !text.contains("example.org"),
+                           "\(test.html) became \(text)")
+            }
+        }
+    }
+
     // MARK: - When
 
     func test_onlyChangedPagesAreTakenAgain() throws {
@@ -168,6 +212,30 @@ final class WebsiteScreenshotTests {
             try expectEqual(try bench.crawl(.init(only: "/1")).screenshots, .init(kept: 2), "one path: the other pages are not looked at")
             try expectEqual(try bench.crawl().screenshots, .init(taken: 2, kept: 4), "taken at the next occasion")
             try expect(try !bench.details("/2").unknown.contains { $0.field.hasPrefix("screenshots") }, "no longer missing")
+        }
+    }
+
+    func test_oldPNGsAreReplacedAndCutsAreSaid() throws {
+        try withBench { bench in
+            bench.server.on("example.com/", .html("<title>Home</title>"))
+            let camera = FakeCamera()
+            camera.isCut = true
+            bench.camera = { _ in camera }
+            try bench.complete()
+            let cut = ["Immagine della pagina tagliata (desktop): solo i primi 1 punti", "Immagine della pagina tagliata (mobile): solo i primi 1 punti"]
+            try expectEqual(try bench.details("/").warnings, cut, "said in the page")
+            try expect(try bench.details("/").unknown.contains(.init(field: "screenshots.bottom", reason: .omitted)), "and among what is missing")
+            try expectEqual(try bench.crawl().screenshots, .init(kept: 2), "unchanged")
+            try expectEqual(try bench.details("/").warnings, cut, "said once")
+
+            // A copy made when the pictures were PNG.
+            let staging = try WebsiteStaging(archive: bench.archive, siteURL: "https://example.com/")
+            let id = WebsiteURL("https://example.com/")!.id
+            try staging.carryPage(id)
+            for screen in WebsiteScreen.allCases { try staging.write(Data("old".utf8), to: WebsiteLayout.page(id, screen.oldFile)) }
+            _ = try WebsiteScreenshots.take(Array(staging.progress.pages.values), in: staging, camera: { _ in camera }, isCancelled: { false })
+            let files = try FileManager.default.contentsOfDirectory(atPath: bench.archive.staging.path + "/pages/" + id).filter { $0.hasPrefix("shot") }
+            try expectEqual(files.sorted(), ["shot-desktop.jpg", "shot-mobile.jpg"], "one picture for each screen")
         }
     }
 
@@ -245,13 +313,14 @@ final class WebsiteScreenshotTests {
                 bench.server.on("example.com/", .html("""
                 <!doctype html><html><head><title>Home</title><link rel=stylesheet href=/site.css><script src=/site.js></script>
                 <script src=https://tracker.example.org/t.js></script></head><body>
-                <div id=bar></div><div id=side></div><div class=screen></div><img data-src=/red.png width=200 height=100 loading=lazy>
+                <div id=bar></div><div id=side></div><div class=screen></div><img class=photo data-src=/red.png width=200 height=100 loading=lazy>
                 <div id=drawn></div><img id=lost src=/lost.png><div class=tall></div><div class=end></div></body></html>
                 """))
                 bench.server.on("example.com/site.css", .file("""
-                body{margin:0} img{display:block} #bar{position:fixed;top:0;left:0;width:100%;height:20px;background:#0f0}
+                body{margin:0} img{display:block} .photo:not(.loaded){opacity:0} @keyframes enter{from{opacity:0}}
+                #bar{position:fixed;top:0;left:0;width:100%;height:20px;background:#0f0}
                 #side{position:sticky;top:0;height:30px;background:#0f0} .screen{height:100vh}
-                #drawn{height:50px} .tall{height:3000px} .end{height:40px;background:#00f}
+                #drawn{height:50px} .tall{height:3000px} .end{animation:enter 60s;height:40px;background:#00f}
                 """, "text/css"))
                 // Changes the page only if scripts, animation frames and "it came into view" all work.
                 bench.server.on("example.com/site.js", .file("""
@@ -263,7 +332,9 @@ final class WebsiteScreenshotTests {
                 try expectEqual(try bench.crawl().screenshots, .init(taken: 2), "both screens")
 
                 for (file, screen) in zip(shots(bench, "/"), WebsiteScreen.allCases) {
-                    guard let shot = NSBitmapImageRep(data: try Data(contentsOf: file)) else { throw TestFailure.failed("not a PNG: \(screen)") }
+                    let data = try Data(contentsOf: file)
+                    try expectEqual(Array(data.prefix(3)), [0xFF, 0xD8, 0xFF], "a JPEG")
+                    guard let shot = NSBitmapImageRep(data: data) else { throw TestFailure.failed("not a picture: \(screen)") }
                     let view = Int(screen.size.height), page = view + 30 + 100 + 50 + 3000 + 40
                     try expectEqual(shot.pixelsWide, screen == .desktop ? 1440 : 390, "width on \(screen)")
                     try expect((page...page + 40).contains(shot.pixelsHigh), "the whole page on \(screen): \(shot.pixelsHigh), not \(page)")
@@ -271,9 +342,9 @@ final class WebsiteScreenshotTests {
                     for y in stride(from: view, to: shot.pixelsHigh, by: view) where y > view + 200 && y < shot.pixelsHigh - 80 {
                         try expectEqual(color(shot, 100, y + 5), "white", "and only there (\(screen), \(y))")
                     }
-                    try expectEqual(color(shot, 100, view + 30 + 50), "red", "the lazy image")
+                    try expectEqual(color(shot, 100, view + 30 + 50), "red", "the lazy image, transparent until it is loaded")
                     try expectEqual(color(shot, 100, view + 30 + 100 + 25), "blue", "the site's own script")
-                    try expectEqual(color(shot, 100, shot.pixelsHigh - 20), "blue", "the end of the page")
+                    try expectEqual(color(shot, 100, shot.pixelsHigh - 20), "blue", "the end of the page, and of its animation")
                 }
                 let details = try bench.details("/")
                 try expectEqual(details.screenshots?.desktop?.width, 1440, "recorded")
@@ -376,7 +447,7 @@ final class WebsiteScreenshotTests {
                     _ = packets.count()
                     for screen in WebsiteScreen.allCases {
                         let shot = try camera.shoot(target, on: screen, isCancelled: { false })
-                        try expectEqual(NSBitmapImageRep(data: shot.png).map { color($0, 5, $0.pixelsHigh - 5) }, "green", "still the page itself")
+                        try expectEqual(NSBitmapImageRep(data: shot.data).map { color($0, 5, $0.pixelsHigh - 5) }, "green", "still the page itself")
                     }
                     RunLoop.main.run(until: Date().addingTimeInterval(1.5))
                     try expectEqual(server.asked, [], "requests from \(target.deletingLastPathComponent().lastPathComponent)")
@@ -412,7 +483,7 @@ final class WebsiteScreenshotTests {
                 try Data("<!doctype html><body style='margin:0'><img src=inside.png><img src=../../outside.png>".utf8).write(to: index)
                 let shot = try WebsiteRenderer(folder: folder.appendingPathComponent("copies", isDirectory: true)).shoot(index, on: .desktop, isCancelled: { false })
                 try expectEqual(shot.imagesNotLoaded, 1, "only the one in the folder")
-                try expectEqual(NSBitmapImageRep(data: shot.png).map { color($0, 50, 50) }, "red", "which is drawn")
+                try expectEqual(NSBitmapImageRep(data: shot.data).map { color($0, 50, 50) }, "red", "which is drawn")
             }
         }
     }
@@ -455,7 +526,7 @@ final class WebsiteScreenshotTests {
                 // The next page is not affected; one without an end is cut.
                 let shot = try camera.shoot(page("long", "<!doctype html><body style='margin:0;height:9000px;background:#00f'>"), on: .mobile, isCancelled: { false })
                 try expect(shot.isCut && shot.height == 2000, "cut at the limit: \(shot.height)")
-                try expectEqual(NSBitmapImageRep(data: shot.png).map { color($0, 5, 1995) }, "blue", "drawn to the end")
+                try expectEqual(NSBitmapImageRep(data: shot.data).map { color($0, 5, 1995) }, "blue", "drawn to the end")
             }
         }
     }

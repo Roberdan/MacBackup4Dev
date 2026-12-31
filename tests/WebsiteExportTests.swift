@@ -6,7 +6,7 @@ import Foundation
 final class WebsiteExportTests {
     private struct Camera: WebsiteCamera {
         func shoot(_ page: URL, on screen: WebsiteScreen, isCancelled: @escaping () -> Bool) throws -> WebsiteShot {
-            WebsiteShot(png: Data("picture \(screen)".utf8), width: Int(screen.size.width), height: 3000)
+            WebsiteShot(data: Data("picture \(screen)".utf8), width: Int(screen.size.width), height: 3000)
         }
     }
 
@@ -130,7 +130,7 @@ final class WebsiteExportTests {
 
             try expectEqual(try desk.names(""), ["GAPS.md", "REBUILD.md", "assets", "pages", "site.json"], "the folder")
             try expectEqual(try desk.names("pages"), ["blog-first"], "one page")
-            try expectEqual(try desk.names("pages/blog-first"), ["acceptance.json", "page.html", "page.json", "page.md", "shot-desktop.png", "shot-mobile.png"], "its files")
+            try expectEqual(try desk.names("pages/blog-first"), ["acceptance.json", "page.html", "page.json", "page.md", "shot-desktop.jpg", "shot-mobile.jpg"], "its files")
             try expectEqual(try desk.names("assets"), ["app.js", "base.css", "bg.png", "blog.png", "font.woff2", "icon.png", "main.css"], "only what this page uses")
             try expectEqual(try desk.text("assets/blog.png"), "image /downloads/blog.png", "the file itself")
             try expectText(try desk.text("assets/main.css"), "@import \"base.css\"", "url(\"bg.png\")", "url(\"data:,\")")
@@ -181,7 +181,7 @@ final class WebsiteExportTests {
             try expectEqual(home["seo"]["description"].string, "La casa", "SEO")
             try expectEqual([home["seo"]["canonical"], home["seo"]["robots"], home["seo"]["title"]], [.null, .null, .null], "not said, not guessed")
             try expectEqual(home["seo"]["social"], .object(["og:title": .string("OG")]), "social")
-            try expectEqual(home["reference"]["desktop"], .object(["file": .string("shot-desktop.png"), "width": .int(1440), "height": .int(3000), "isCut": .bool(false), "imagesNotLoaded": .int(0)]), "reference")
+            try expectEqual(home["reference"]["desktop"], .object(["file": .string("shot-desktop.jpg"), "width": .int(1440), "height": .int(3000), "isCut": .bool(false), "imagesNotLoaded": .int(0)]), "reference")
             try expectEqual(try desk.json("pages/blog-first/acceptance.json")["forms"], .array([.object(["fields": .int(1), "submit": .string("Vai")])]), "form")
 
             let site = try desk.json("site.json")

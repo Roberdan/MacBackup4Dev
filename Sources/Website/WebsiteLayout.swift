@@ -9,7 +9,7 @@ enum WebsiteLayout {
     static let manifest = "manifest.json"
     static let progress = ".progress.json"
     static let rawHTML = "raw.html.txt"
-    static let pageFiles: Set<String> = [rawHTML, "raw.json.txt", "page.json", "shot-desktop.png", "shot-mobile.png"]
+    static let pageFiles = Set([rawHTML, "raw.json.txt", "page.json"] + WebsiteScreen.allCases.flatMap { [$0.file, $0.oldFile] })
     static let siteFiles: Set<String> = ["robots.txt.txt", "navigation.json", "redirects.json",
                                          "languages.json", "settings.json", "code.json"]
 

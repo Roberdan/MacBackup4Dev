@@ -484,6 +484,8 @@ struct TestRunner {
             ("Website.previewWindow", export.test_windowExportsAndPreviews),
             ("Website.previewProcess", export.test_processSaysItsAddress),
             ("Website.shotCopy", screenshots.test_copyNeedsNothingElse),
+            ("Website.shotLazyImages", screenshots.test_lazyImagesAreShown),
+            ("Website.shotOldPNGAndCut", screenshots.test_oldPNGsAreReplacedAndCutsAreSaid),
             ("Website.shotOnlyChanged", screenshots.test_onlyChangedPagesAreTakenAgain),
             ("Website.shotFailures", screenshots.test_failuresAreWarnings),
             ("Website.shotStopAndResume", screenshots.test_stopsBetweenPagesAndGoesOn),

@@ -3,7 +3,8 @@ import WebKit
 
 /// One picture of a page.
 struct WebsiteShot: Sendable {
-    var png: Data
+    /// JPEG: as PNG, a long page full of photographs is over 30 MB.
+    var data: Data
     var width: Int
     var height: Int
     /// The page is longer than the picture.
@@ -17,7 +18,9 @@ enum WebsiteScreen: String, CaseIterable {
     case desktop, mobile
 
     var size: CGSize { self == .desktop ? CGSize(width: 1440, height: 900) : CGSize(width: 390, height: 844) }
-    var file: String { "shot-\(rawValue).png" }
+    var file: String { "shot-\(rawValue).jpg" }
+    /// In copies made before the pictures were JPEG: still read, no longer written.
+    var oldFile: String { "shot-\(rawValue).png" }
 }
 
 enum WebsiteCameraError: LocalizedError, Equatable {
@@ -50,7 +53,8 @@ protocol WebsiteCamera {
 /// - every navigation after the first is refused.
 ///
 /// The web view is in no window. Such a page is painted only where it is scrolled and gets no
-/// animation frames: so it is photographed one screen at a time, and frames are played by a timer.
+/// animation frames: so it is photographed one screen at a time, frames are played by a timer and the
+/// animations of the style sheets are brought to their end.
 final class WebsiteRenderer: WebsiteCamera {
     struct Limits {
         var load: TimeInterval = 30
@@ -58,7 +62,8 @@ final class WebsiteRenderer: WebsiteCamera {
         /// Of one answer from the page: a script that never ends gives none.
         var answer: TimeInterval = 10
         /// A longer page (an endless list) is cut.
-        var height = 30_000
+        var height = 16_000
+        var quality = 0.8
     }
 
     private let rules: WKContentRuleList
@@ -180,7 +185,7 @@ final class WebsiteRenderer: WebsiteCamera {
         func shoot(_ page: URL) throws -> WebsiteShot {
             self.page = page
             view.loadFileURL(page, allowingReadAccessTo: page.deletingLastPathComponent())
-            var shot = WebsiteShot(png: Data(), width: Int(screen.size.width), height: 0)
+            var shot = WebsiteShot(data: Data(), width: Int(screen.size.width), height: 0)
             shot.isUnsettled = try !wait(limits.load) { isLoaded }
             guard isStarted else { throw WebsiteCameraError.timedOut }
 
@@ -196,7 +201,7 @@ final class WebsiteRenderer: WebsiteCamera {
             let full = try height()
             shot.height = min(full, limits.height)
             shot.isCut = full > limits.height
-            shot.png = try draw(height: shot.height, scale: max(1, scale))
+            shot.data = try draw(height: shot.height, scale: max(1, scale))
             return shot
         }
 
@@ -210,6 +215,7 @@ final class WebsiteRenderer: WebsiteCamera {
             canvas.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
             canvas.fill(CGRect(x: 0, y: 0, width: width, height: height))
             try walk { top in
+                _ = try ask(Self.finishAnimations)
                 let tile = try snapshot(width: screen.size.width / scale)
                 canvas.draw(tile, in: CGRect(x: 0, y: Double(height) - top - screen.size.height,
                                              width: screen.size.width, height: screen.size.height))
@@ -218,10 +224,10 @@ final class WebsiteRenderer: WebsiteCamera {
             }
             let data = NSMutableData()
             guard let image = canvas.makeImage(),
-                  let file = CGImageDestinationCreateWithData(data, "public.png" as CFString, 1, nil) else {
+                  let file = CGImageDestinationCreateWithData(data, "public.jpeg" as CFString, 1, nil) else {
                 throw WebsiteCameraError.failed("immagine non creata")
             }
-            CGImageDestinationAddImage(file, image, nil)
+            CGImageDestinationAddImage(file, image, [kCGImageDestinationLossyCompressionQuality: limits.quality] as CFDictionary)
             guard CGImageDestinationFinalize(file) else { throw WebsiteCameraError.failed("immagine non creata") }
             return data as Data
         }
@@ -256,13 +262,18 @@ final class WebsiteRenderer: WebsiteCamera {
         private static let imagesPending = "Array.from(document.images).filter(i => i.currentSrc && !i.complete).length"
         private static let imagesNotLoaded = """
         Array.from(document.images).filter(i => !i.naturalWidth && (i.getAttribute('src') || i.getAttribute('srcset')
-            || i.dataset.src || i.dataset.srcset)).length
+            || i.dataset.src || i.dataset.srcset || i.dataset.image)).length
         """
         private static func restyle(_ position: String, _ change: String) -> String {
             """
             (() => { for (const e of document.querySelectorAll('body *')) if (getComputedStyle(e).position === '\(position)') { \(change) } return 0 })()
             """
         }
+        /// Without a window they move only while a picture is taken, and often start transparent: a header or a
+        /// photograph that fades in would not be seen. One without an end is taken away.
+        private static let finishAnimations = """
+        (() => { for (const a of document.getAnimations()) { try { a.finish() } catch { a.cancel() } } return 0 })()
+        """
         private static let hideFixed = restyle("fixed", "e.style.setProperty('visibility', 'hidden', 'important')")
         /// Otherwise it would follow the page down, and be in every screen.
         private static let unstick = restyle("sticky", """

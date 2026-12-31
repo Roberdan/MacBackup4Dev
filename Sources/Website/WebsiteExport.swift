@@ -308,11 +308,12 @@ final class WebsiteExport {
 
         var shots: [WebsiteScreen: String] = [:]
         for screen in WebsiteScreen.allCases where details.screenshots?[screen] != nil {
-            let source = copy.path(page, screen.file)
+            let file = [screen.file, screen.oldFile].first { copy.manifest.files[copy.path(page, $0)] != nil } ?? screen.file
+            let source = copy.path(page, file)
             do {
-                try copy.copy(source, to: target.appendingPathComponent(path + screen.file))
+                try copy.copy(source, to: target.appendingPathComponent(path + file))
                 count(copy.manifest.files[source]?.size ?? 0)
-                shots[screen] = screen.file
+                shots[screen] = file
             } catch let error where Self.isAboutTheCopy(error) {
                 gaps.add(.files, "Immagine della pagina (\(screen.rawValue)): \(error.localizedDescription)", in: folder)
             }

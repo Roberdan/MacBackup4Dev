@@ -136,7 +136,7 @@ struct WebsiteRebuildGuide {
         | `pages/<nome>/page.json` | la pagina a blocchi, in ordine; `file` dice dov'è ogni immagine |
         | `pages/<nome>/page.md` | il testo, da leggere |
         | `pages/<nome>/page.html` | la pagina com'era, senza script, con i file di questa cartella |
-        | `pages/<nome>/shot-desktop.png`, `shot-mobile.png` | com'era a 1440 e 390 punti, se scattata |
+        | `pages/<nome>/shot-desktop.jpg`, `shot-mobile.jpg` | com'era a 1440 e 390 punti, se scattata |
         | `pages/<nome>/acceptance.json` | che cosa deve avere la pagina rifatta |
         | `assets/` | immagini, font, CSS e documenti usati da queste pagine |
         | `GAPS.md` | tutto ciò che non si conosce |

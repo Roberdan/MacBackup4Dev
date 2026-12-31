@@ -34,8 +34,8 @@ struct WebsiteScreenshots {
     typealias OpenCamera = (URL) throws -> WebsiteCamera
 
     /// Raised when the same page would be drawn differently: every picture is taken again.
-    private static let version = 1
-    private static let warning = "Immagine della pagina non riuscita"
+    private static let version = 2
+    private static let warning = "Immagine della pagina"
     private static let maxFailuresInARow = 3
     /// Pictures can be larger than the site itself: the disk must never fill up for them.
     static let minimumFreeBytes: Int64 = 5_000_000_000
@@ -98,9 +98,10 @@ struct WebsiteScreenshots {
             if failuresInARow >= Self.maxFailuresInARow { try checkCamera(camera) }
         }
         for screen in missing where record[screen] == nil { try staging.discard(WebsiteLayout.page(page.id, screen.file)) }
+        for screen in WebsiteScreen.allCases { try staging.discard(WebsiteLayout.page(page.id, screen.oldFile)) }
 
         details.screenshots = record.shots.isEmpty ? nil : record
-        details.warnings = details.warnings.filter { !$0.hasPrefix(Self.warning) } + failures
+        details.warnings = details.warnings.filter { !$0.hasPrefix(Self.warning) } + failures + Self.cuts(record)
         details.unknown = details.unknown.filter { !$0.field.hasPrefix("screenshots") } + Self.unknown(record, missing: wasTried ? .unavailable : .notTaken)
         try staging.write(WebsiteJSON.encode(details), to: path)
     }
@@ -110,6 +111,12 @@ struct WebsiteScreenshots {
         let files = page.assets.map { "\($0.url) \($0.sha256 ?? "-")" }.sorted()
         let html = WebsiteHash.hex(try staging.read(WebsiteLayout.page(id, WebsiteLayout.rawHTML)))
         return WebsiteHash.hex(Data((["\(Self.version)", html, page.contentType ?? ""] + files).joined(separator: "\n").utf8))
+    }
+
+    private static func cuts(_ record: Record) -> [String] {
+        WebsiteScreen.allCases.compactMap { screen in
+            record[screen].flatMap { $0.isCut ? "\(warning) tagliata (\(screen.rawValue)): solo i primi \($0.height) punti" : nil }
+        }
     }
 
     private static func unknown(_ record: Record, missing reason: WebsiteUnknown.Reason) -> [WebsiteUnknown] {
@@ -175,7 +182,7 @@ struct WebsiteScreenshots {
         func fail(_ screen: String, _ error: Error) throws {
             if let error = error as? WebsiteCameraError, error == .cancelled { throw error }
             Log.warn("Website \(staging.archive.siteID): screenshot of page \(id) (\(screen)) failed: \(error.localizedDescription)")
-            failures.append("\(Self.warning) (\(screen)): \(error.localizedDescription)")
+            failures.append("\(Self.warning) non riuscita (\(screen)): \(error.localizedDescription)")
         }
         do {
             let copy = try newCopy()
@@ -187,7 +194,7 @@ struct WebsiteScreenshots {
             for screen in screens {
                 do {
                     let shot = try camera.shoot(written.index, on: screen, isCancelled: isCancelled)
-                    try staging.write(shot.png, to: WebsiteLayout.page(id, screen.file))
+                    try staging.write(shot.data, to: WebsiteLayout.page(id, screen.file))
                     record[screen] = .init(width: shot.width, height: shot.height, isCut: shot.isCut, isUnsettled: shot.isUnsettled,
                                            imagesNotLoaded: shot.imagesNotLoaded)
                     counts.taken += 1
