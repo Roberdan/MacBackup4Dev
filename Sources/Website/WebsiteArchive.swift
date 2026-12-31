@@ -28,8 +28,9 @@ enum WebsiteArchiveError: LocalizedError, Equatable {
 /// progress), `previous/` (the copy before the last one).
 struct WebsiteArchive {
     /// Not `~/.local/share`: it is in the default exclusions.
-    static var defaultRoot: URL {
-        URL(fileURLWithPath: AppIdentity.home + "/Library/Application Support/\(AppIdentity.name)/Websites")
+    static var defaultRoot: URL { root(home: AppIdentity.home) }
+    static func root(home: String) -> URL {
+        URL(fileURLWithPath: home + "/Library/Application Support/\(AppIdentity.name)/Websites")
     }
 
     let siteID: String
@@ -47,6 +48,37 @@ struct WebsiteArchive {
     }
 
     func currentManifest() -> WebsiteManifest? { WebsiteManifest.read(from: current) }
+    /// The crawl in progress, interrupted, refused or waiting to be put in place.
+    func savedProgress() -> WebsiteProgress? {
+        WebsiteJSON.read(WebsiteProgress.self, staging.appendingPathComponent(WebsiteLayout.progress))
+    }
+
+    private var lockFile: String { folder.appendingPathComponent(".lock").path }
+
+    /// One writer per site. Held until the descriptor is closed, or the process ends.
+    func lock() throws -> Int32 {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let descriptor = open(lockFile, O_CREAT | O_RDWR | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        guard descriptor >= 0 else { throw WebsiteArchiveError.system("open", errno) }
+        guard flock(descriptor, LOCK_EX | LOCK_NB) == 0 else {
+            let code = errno
+            close(descriptor)
+            throw code == EWOULDBLOCK ? WebsiteArchiveError.inUse : .system("flock", code)
+        }
+        return descriptor
+    }
+
+    /// Whether somebody is writing. It only asks: taking the lock, even for an instant, could turn
+    /// away a crawl that starts right then.
+    var isInUse: Bool {
+        let descriptor = open(lockFile, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+        guard descriptor >= 0 else { return false }
+        defer { close(descriptor) }
+        var query = Darwin.flock()
+        query.l_type = Int16(F_WRLCK)
+        query.l_whence = Int16(SEEK_SET)
+        return fcntl(descriptor, F_GETLK, &query) == 0 && query.l_type != Int16(F_UNLCK)
+    }
 
     /// Puts the folders in order after a crash around the exchange. The progress file tells the trees
     /// apart: a crawl in progress always has one, a published or replaced copy never does.
@@ -97,6 +129,8 @@ struct WebsiteSwapGate {
     var wait: (TimeInterval) -> Void = { Thread.sleep(forTimeInterval: $0) }
     var interval: TimeInterval = 60
     var limit: TimeInterval = 6 * 3600
+    /// Asked to stop while waiting: the copy stays ready and the next run puts it in place.
+    var isCancelled: () -> Bool = { false }
     var rename: Rename = { renamex_np($0, $1, $2) }
 
     /// Only looks: it never takes `DestinationLock`. The engine takes its marker before it writes

@@ -252,7 +252,7 @@ final class WebsiteCrawler {
             // A partial crawl on top of a complete copy leaves it complete: the rest was carried over.
             let complete = !isPartial || staging.archive.currentManifest()?.complete == true
             switch try staging.finish(adapter: adapter.name, toolVersion: environment.version, complete: complete,
-                                      acceptDrop: options.acceptDrop, robots: robotsUse, gate: environment.gate) {
+                                      isUpdate: isPartial, acceptDrop: options.acceptDrop, robots: robotsUse, gate: environment.gate) {
             case .swapped(let manifest): return .swapped(manifest)
             case .refusedDrop(let previous, let found): return .refusedDrop(previous: previous, found: found)
             case .postponed: return .postponed

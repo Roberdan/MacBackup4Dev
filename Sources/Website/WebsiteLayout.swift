@@ -149,6 +149,15 @@ struct WebsiteManifest: Codable, Equatable {
     var files: [String: File]
     /// By address. Here and not in `index.json`: a server may change them with the content unchanged.
     var known: [String: Known]?
+    /// When the whole site was last read: a crawl of one path refreshes the copy, not this date.
+    var wholeCrawlAt: Date?
+    /// What the crawl had to say. The progress file that held it goes away with the exchange.
+    var warnings: [String]?
+    var failures: [WebsiteProgress.Failure]?
+
+    /// This very crawl read the whole site.
+    var isWholeCrawl: Bool { complete && wholeCrawlAt == finishedAt }
+    var bytes: Int64 { files.values.reduce(0) { $0 + $1.size } }
 
     static func read(from folder: URL) -> WebsiteManifest? {
         WebsiteJSON.read(WebsiteManifest.self, folder.appendingPathComponent(WebsiteLayout.manifest))

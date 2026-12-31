@@ -57,16 +57,10 @@ final class WebsiteStaging {
     init(archive: WebsiteArchive, siteURL: String, fingerprint: WebsiteFingerprint = .standard,
          acceptingRefused: Bool = false, now: @escaping () -> Date = { Date() }) throws {
         guard WebsiteURL(siteURL)?.id == archive.siteID else { throw WebsiteArchiveError.invalidSiteID(archive.siteID) }
-        try FileManager.default.createDirectory(at: archive.folder, withIntermediateDirectories: true)
-        lock = open(archive.folder.appendingPathComponent(".lock").path, O_CREAT | O_RDWR | O_NOFOLLOW | O_CLOEXEC, 0o600)
-        guard lock >= 0 else { throw WebsiteArchiveError.system("open", errno) }
+        lock = try archive.lock()
         do {
-            guard flock(lock, LOCK_EX | LOCK_NB) == 0 else {
-                throw errno == EWOULDBLOCK ? WebsiteArchiveError.inUse : .system("flock", errno)
-            }
             try archive.recover()
-            let saved = WebsiteJSON.read(WebsiteProgress.self, archive.staging.appendingPathComponent(WebsiteLayout.progress))
-            if let saved, saved.version == 1, saved.siteID == archive.siteID, saved.refusedDrop == nil || acceptingRefused {
+            if let saved = archive.savedProgress(), saved.version == 1, saved.siteID == archive.siteID, saved.refusedDrop == nil || acceptingRefused {
                 progress = saved
             } else {
                 if FileManager.default.fileExists(atPath: archive.staging.path) {
@@ -252,7 +246,8 @@ final class WebsiteStaging {
 
     /// Checks the crawl and puts it in place of the last copy. Whatever goes wrong, `current/`
     /// stays as it was and the crawl can be finished later: this can be called again.
-    func finish(adapter: String, toolVersion: String, complete: Bool = true, acceptDrop: Bool = false,
+    /// `isUpdate`: only a part of the site was asked, the rest comes from the last copy.
+    func finish(adapter: String, toolVersion: String, complete: Bool = true, isUpdate: Bool = false, acceptDrop: Bool = false,
                 robots: WebsiteManifest.Robots? = nil, gate: WebsiteSwapGate = WebsiteSwapGate()) throws -> Outcome {
         guard !isFinished else { throw WebsiteArchiveError.finished }
         try carryUnreached()
@@ -267,12 +262,12 @@ final class WebsiteStaging {
         }
         progress.refusedDrop = nil
 
-        let manifest = try prepare(adapter: adapter, toolVersion: toolVersion, complete: complete, robots: robots)
+        let manifest = try prepare(adapter: adapter, toolVersion: toolVersion, complete: complete, isUpdate: isUpdate, robots: robots)
         progress.readyToSwap = true
         try saveProgress()
         var waited: TimeInterval = 0
         while gate.backupIsRunning() {
-            guard waited < gate.limit else { return .postponed }
+            guard waited < gate.limit, !gate.isCancelled() else { return .postponed }
             gate.wait(gate.interval)
             waited += gate.interval
         }
@@ -282,7 +277,7 @@ final class WebsiteStaging {
         return .swapped(manifest)
     }
 
-    private func prepare(adapter: String, toolVersion: String, complete: Bool,
+    private func prepare(adapter: String, toolVersion: String, complete: Bool, isUpdate: Bool,
                          robots: WebsiteManifest.Robots?) throws -> WebsiteManifest {
         var pages = progress.pages
         var assets = progress.assets
@@ -305,12 +300,16 @@ final class WebsiteStaging {
         // A version stays true as long as its file is the same, even if this crawl did not ask for it.
         let old = (currentManifest?.known ?? [:]).filter { files[$0.value.path] == currentManifest?.files[$0.value.path] }
         let known = progress.known.merging(old) { new, _ in new }.filter { files[$0.value.path] != nil }
+        let finishedAt = now()
         let manifest = WebsiteManifest(
             siteID: archive.siteID, siteURL: progress.siteURL, generation: progress.generation,
-            startedAt: progress.startedAt, finishedAt: now(), adapter: adapter, toolVersion: toolVersion, complete: complete,
+            startedAt: progress.startedAt, finishedAt: finishedAt, adapter: adapter, toolVersion: toolVersion, complete: complete,
             pages: pages.values.filter { $0.status == .ok }.count,
             removedPages: pages.values.filter { $0.status == .removed }.count, assets: assets.count, robots: robots, files: files,
-            known: known.isEmpty ? nil : known)
+            known: known.isEmpty ? nil : known,
+            wholeCrawlAt: !complete ? nil : isUpdate ? currentManifest?.wholeCrawlAt : finishedAt,
+            warnings: progress.crawl.warnings.isEmpty ? nil : progress.crawl.warnings,
+            failures: progress.failures.isEmpty ? nil : progress.failures)
         try replace(WebsiteLayout.manifest, with: WebsiteJSON.encode(manifest))
         return manifest
     }
