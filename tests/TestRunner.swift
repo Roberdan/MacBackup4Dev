@@ -75,6 +75,7 @@ struct TestRunner {
         let nas = NASTests()
         let website = WebsiteArchiveTests()
         let crawler = WebsiteCrawlerTests()
+        let squarespace = WebsiteSquarespaceTests()
         let homeRewrite = HomeRewriteTests()
         let optimization = BackupOptimizationTests()
         let ejection = EjectionTests()
@@ -415,6 +416,16 @@ struct TestRunner {
             ("Website.unlinkedPages", crawler.test_pagesNoLongerLinkedAreAsked),
             ("Website.acceptDrop", crawler.test_refusedCopyCanBeAccepted),
             ("Website.adapter", crawler.test_adapterHooks),
+            ("Website.detection", squarespace.test_detectionUsesOnlyPublicMarkers),
+            ("Website.markdown", squarespace.test_textBecomesMarkdown),
+            ("Website.imageSizes", squarespace.test_imageSizes),
+            ("Website.squarespace70", squarespace.test_classicSite),
+            ("Website.siteFiles", squarespace.test_siteFiles),
+            ("Website.squarespaceUnchanged", squarespace.test_unchangedPagesKeepTheirBytes),
+            ("Website.robotsOverride", squarespace.test_robotsRespectedAndWaivedByTheOwner),
+            ("Website.squarespace71", squarespace.test_fluidSite),
+            ("Website.plainSite", squarespace.test_plainSite),
+            ("Website.conditional", squarespace.test_unchangedFilesAreNotSentAgain),
             ("TreeSelection.protectionToggle", tree.test_protectionToggleIsIndependentAndConfirmed),
             ("TreeSelection.addCustomPathRejectsForbidden", tree.test_addCustomPathRejectsForbiddenPaths),
             ("BackupEngine.naming", backup.test_snapshotNaming),
