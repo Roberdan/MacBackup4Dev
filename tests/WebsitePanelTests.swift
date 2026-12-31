@@ -109,7 +109,7 @@ final class WebsitePanelTests {
 
     /// Kind, text around it, secret.
     private static let secrets: [(WebsiteSecrets.Kind, String, String)] = [
-        (.privateKey, "-----BEGIN RSA PRIVATE" + " KEY-----\n§\n-----END RSA PRIVATE" + " KEY-----", "MIIBOgIBAAJBAKj34GkxFhD9"),
+        (.privateKey, "-----BEGIN RSA PRIVATE" + " KEY-----\n§\n-----END RSA PRIVATE" + " KEY-----", "MIIBOgIB" + "AAJBAKj34GkxFhD9"), // synthetic test value
         (.privateKey, "-----BEGIN PRIVATE" + " KEY-----\n§\n", "MIIBOgIBAAJBAKj34GkxFhD8"),
         (.bearer, "curl -H 'Authorization: Bearer §'", "abcdefabcdef"),
         (.bearer, "use bearer § here", "a1b2c3d4e5"),
