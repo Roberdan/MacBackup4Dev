@@ -287,7 +287,8 @@ original is gone. Works on any site; Squarespace sites give richer data.
 
 **How it reads a site.** Only `GET` and `HEAD`, only public pages: no login, no cookies, no forms, never
 `/config` or `/api`. One request at a time, about one per second (never more than two), `robots.txt`
-respected, long waits when the site asks for them. Copies run in a process of their own: they never delay,
+respected, long waits when the site asks for them. Other hosts are asked only for the fonts the site's own
+CSS names and for the covers of its videos. Copies run in a process of their own: they never delay,
 block or fail a Mac backup. After its first complete copy a site is saved by the Mac backup like any
 folder: history, encryption and NAS come with it.
 
@@ -335,8 +336,9 @@ never contacts the site. It never writes over an existing folder.
 - `REBUILD.md`: in which order to rebuild, with checkpoints; nothing is published without a person's yes.
 - `GAPS.md`: everything the copy does not know. Nothing is guessed.
 - `site.json`: public settings, menus, redirects, code found, pages and files.
-- `pages/<name>/`: the page as data, HTML (without scripts), Markdown, screenshots (JPEG), and `acceptance.json`,
-  what the rebuilt page must have.
+- `pages/<name>/`: the page as data (with the measures of every block at 1440 and 390 points), HTML (without
+  scripts), Markdown, screenshots (JPEG), `page.css` with only the rules this page uses, and `acceptance.json`, what
+  the rebuilt page must have.
 - `assets/`: only the files those pages use, with readable names. `panel/`: the imported settings, if any;
   do not publish it.
 - `--wxr` adds `wordpress-EXPERIMENTAL.xml`, the blog posts as WordPress drafts. **Experimental.**

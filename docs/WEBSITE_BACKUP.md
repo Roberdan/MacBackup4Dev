@@ -471,3 +471,32 @@ Found on the first live copy (10 pages of a Squarespace 7.0 site), measured on a
 - An unchanged page keeps the same file, as before. `WebsiteScreenshots.version` is 2: the next crawl takes every picture again, once,
   and removes the PNG files. Copies and snapshots that have them can still be verified and exported.
 - Not covered: an image hidden by a class with another name; videos, which stay empty boxes.
+
+## Implementation notes (fix 3)
+
+A rebuild drill scored the content 8.5 to 9 out of 10 and the layout 4 to 5.5. What was missing was about how a page looks.
+
+- **Everything new is collected by the crawl, not by the export**: the same drawing that gives the pictures is measured. So an export
+  still contacts nobody, needs no graphical session and works from a snapshot. An existing copy gets the new data at its next crawl:
+  `WebsiteScreenshots.version` is 3, so every picture is taken again once, and `website diff` shows every page as changed once. An export of an older copy says in
+  `GAPS.md` that the measures are not there.
+- New files: `WebsitePlacement` (regions, hidden elements), `WebsiteFonts`, `WebsiteVideos`, `WebsiteItemLinks` (author, tags, previous and
+  next), `WebsitePageLayout` (measures, and the two scripts that take them). All new fields of `page.json` are optional: older copies are still read.
+- `html` and `body`: id and classes as the server sent them, before any script.
+- Blocks: `region` is the nearest name around the block (landmark elements, roles, whole names of id and class, plus the names of the 7.0 templates);
+  a class called `header` or `footer` inside the content is not believed. `isHidden` and `hiddenBy` come from attributes, inline styles and usual class names, then **the drawing corrects
+  them**: seen on one screen is not hidden; seen on none is `not drawn`. `node` is the element, counted from the top of `raw.html.txt`.
+- `layout.desktop` and `layout.mobile`: box of each block, `content` (column of the content), `header` (position, transparent or not), `lists` (columns of the first row,
+  width, gap), fonts of the text. The copy for the renderer marks the measured elements with `data-macbackup4dev`.
+- `content` goes from the leftmost to the rightmost block of the content, without those as wide as the page. A page with one wide block that is not full width gives a wide column.
+- `page.css` is in `pages/<id>/` of the copy, with paths to its `assets/`; the export changes them to its own names. WebKit does not let a local page read the rules of another file, so the sheets are
+  given to the script as text. Kept: rules that match the page as sent or as its scripts left it (at 1440 points), `:hover` and the like as if true, media queries for every width except print.
+  It is the text as WebKit writes it: properties it does not know, and alternatives for other browsers, are lost. The whole sheets stay in `assets/`.
+- Measured: 5 seconds for a page of 6,000 blocks with a style sheet of 820 KB (18,000 selectors), pictures included.
+- **Requests to other hosts**: only font files (`woff2`, `woff`, `ttf`, `otf`) named in the site's own style sheets, and the cover of a video when its address ends like a picture.
+  Each is one `SafeFetcher` request with the same checks, pace and robots.txt (of that host), at most 20 MB, and the first bytes must be a font or a picture. Redirects to another host are refused.
+- Not asked: **style sheets of others** (Google Fonts, Adobe Fonts), so the fonts only they declare are not in the copy. They are found in the drawing, and `GAPS.md` says
+  "Manca il font …" with the name. A font installed on this Mac with the same name is told apart (`system`).
+- `acceptance.json`: `layout` (height within 15%, column within 10%, columns of each list, header) and `article`. Its text, links and images no longer include blocks hidden by the markup or in the header and footer (`blocksLeftOut`).
+- Not covered: fonts used only by icons drawn with `::before`; transparent elements (`opacity: 0`) count as visible; a header that changes while scrolling is measured at the top state its scripts left.
+- To check at the next live crawl: the names of the regions on the real template, the size of the `page.css` files (one per page), `pagination` in the JSON of the articles (known from the platform in general, tried only on invented pages).

@@ -49,6 +49,7 @@ Sources/
                 ScheduleRegistrationRefresher
   Website/      "Siti web" (docs/WEBSITE_BACKUP.md): SafeFetcher, WebsiteCrawler, SquarespaceAdapter, WebsiteArchive/
                 Staging/Layout, WebsiteRenderer/Screenshots, WebsitePageRewriter, WebsitePanelKit/Secrets,
+                WebsitePlacement/Fonts/Videos/ItemLinks/PageLayout (how a page looks),
                 WebsiteCopy (reading), WebsiteExport/Gaps/WordPress, WebsitePreview, WebsiteProcess/Overview/Agent
   CLI/          CLIHandler, CLIRestore (3.0 commands), CLIWebsite, PruneOptions
   Diagnostics/  Log, ErrorReporter, DiskDiagnostics, FDACheck
@@ -398,6 +399,7 @@ let flags = copyfile_flags_t(UInt32(0x0F))
   The crawl writes in `staging/` and takes the place of `current/` with one `RENAME_SWAP`, postponed while a
   Mac backup runs. Every request goes through `SafeFetcher`: GET/HEAD only, no cookies, public addresses
   only, never `/config` or `/api`, one at a time, robots.txt and 429 respected; never raise the pace.
+  Other hosts (`SafeFetcher.guest`) are asked only for font files named in the site's own CSS and for plain video covers, one file at a time.
   Archived pages run scripts only in `WebsiteRenderer`, with the network blocked, WebRTC included (it gets
   past content rules: keep `guardScript`). Everywhere else (`page.html` of an export, `WebsitePreview`) no
   script at all: `WebsitePageRewriter` in `.reading` removes them and the policy forbids them. The preview
