@@ -318,12 +318,34 @@ final class WebsiteExport {
                 gaps.add(.files, "Immagine della pagina (\(screen.rawValue)): \(error.localizedDescription)", in: folder)
             }
         }
+        try writeStyles(page, details, in: folder)
         try write(withFiles(Self.json(details), from: "../../assets/"), to: path + "page.json")
         try write(Data(markdown(details).utf8), to: path + "page.md")
         try write(acceptance(details, shots), to: path + "acceptance.json")
 
         note(details, page, folder)
         if options.wordPress, WebsiteWordPress.isPost(details) { posts.append(try .init(details, base: url, assets: copy.assets, isOwn: copy.isOwn)) }
+    }
+
+    private static let saved = try! NSRegularExpression(pattern: #"\.\./\.\./assets/[0-9a-f]{2}/([0-9a-f]{64})\.[a-z0-9]+"#)
+
+    /// The rules of this page only, with the files of this folder.
+    private func writeStyles(_ page: WebsitePage, _ details: WebsitePageDetails, in folder: String) throws {
+        let source = copy.path(page, WebsiteLayout.pageStyles)
+        guard copy.manifest.files[source] != nil else {
+            if details.screenshots != nil, details.layout == nil, !details.unknown.contains(where: { $0.field == "screenshots.layout" }) {
+                gaps.add(.files, "Misure della pagina e `\(WebsiteLayout.pageStyles)`: non ci sono, questa copia è stata fatta quando ancora non si raccoglievano. Le avrà la prossima", in: folder)
+            }
+            return
+        }
+        do {
+            let text = String(decoding: try copy.data(source), as: UTF8.self)
+            let local = WebsiteProbe.replace(Self.saved, in: text) { sha256 in (placed[sha256] ?? nil).map { "../../assets/" + $0 } ?? "data:," }
+            let note = "/* Le regole dei fogli di stile del sito che riguardano questa pagina, come le ha lette WebKit. */\n"
+            try write(Data((note + local + "\n").utf8), to: "pages/\(folder)/\(WebsiteLayout.pageStyles)")
+        } catch let error where Self.isAboutTheCopy(error) {
+            gaps.add(.files, "`\(WebsiteLayout.pageStyles)`: \(error.localizedDescription)", in: folder)
+        }
     }
 
     private func folder(of url: WebsiteURL) -> String? { copy.isOwn(url) ? folders[url.id] : nil }
@@ -335,6 +357,16 @@ final class WebsiteExport {
         for host in Set(details.embeds.compactMap { WebsiteURL($0)?.host }).sorted() {
             gaps.add(.thirdParty, "\(Self.code(host))\(WebsiteCode.service(host).map { " (\($0))" } ?? ""): fornito da altri, c'è solo l'indirizzo", in: folder)
         }
+        for font in details.fonts ?? [] where font.isUsed != false {
+            let name = Self.code(font.family)
+            switch font.status {
+            case .missing: gaps.add(.fonts, "Manca il font \(name): il suo file non è nella copia. Le immagini della pagina mostrano un altro font, e le misure del testo possono essere diverse", in: folder)
+            case .unusable: gaps.add(.fonts, "Il font \(name) è nella copia, ma il suo file non si legge: le immagini della pagina ne mostrano un altro", in: folder)
+            case .system where !Self.commonFonts.contains(font.family.lowercased()):
+                gaps.add(.fonts, "Il font \(name) non viene dal sito: le immagini lo mostrano perché è installato su questo Mac", in: folder)
+            case .system, .archived: break
+            }
+        }
         let images = details.blocks.flatMap(\.images)
         let unsure = images.filter { $0.sha256 != nil && $0.resolution?.isConfirmed != true }.count
         if unsure > 0 { gaps.add(.files, "Immagini di cui non è confermato che siano alla massima risoluzione", in: folder) }
@@ -345,6 +377,12 @@ final class WebsiteExport {
         mentioned.formUnion(details.assets.map(\.url))
         mentioned.formUnion(details.links)
     }
+
+    /// On nearly every computer: nothing to look for.
+    private static let commonFonts: Set<String> = [
+        "arial", "arial black", "helvetica", "helvetica neue", "times", "times new roman", "georgia", "verdana", "tahoma", "trebuchet ms",
+        "courier", "courier new", "impact", "palatino",
+    ]
 
     // MARK: - Text of a page
 
@@ -376,12 +414,17 @@ final class WebsiteExport {
         var facts = ["Indirizzo: <\(details.url)>"]
         for (name, value) in [("Pubblicata", details.published), ("Aggiornata", details.updated), ("Autore", details.author),
                               ("Etichette", details.tags?.joined(separator: ", ")), ("Categorie", details.categories?.joined(separator: ", ")),
+                              ("Precedente", details.previous.map(Self.describe)), ("Successivo", details.next.map(Self.describe)),
                               ("Descrizione", details.seoDescription ?? details.description)] as [(String, String?)] {
             if let value, !value.isEmpty { facts.append("\(name): \(line(value))") }
         }
         parts += [facts.map { "- " + $0 }.joined(separator: "\n"), "---"]
         for block in details.blocks {
             var text = [local(block.markdown, files)]
+            for video in block.videos ?? [] {
+                let poster = video.poster.flatMap { files[WebsiteURL($0.url)?.secured.absolute ?? ""] }
+                text.append("Video\(video.title.map { " «\(line($0))»" } ?? "")\(video.provider.map { " (\(line($0)))" } ?? ""): <\(video.url)>\(poster.map { ", copertina \($0)" } ?? "")")
+            }
             for image in block.images {
                 guard let file = files[WebsiteURL(image.url)?.secured.absolute ?? ""], !text[0].contains(file) else { continue }
                 text.append("![\(line(image.alt ?? ""))](\(file))")
@@ -400,21 +443,45 @@ final class WebsiteExport {
                 if let submit = form.submit { rows.append("- pulsante: \(line(submit))") }
                 text.append(rows.joined(separator: "\n"))
             }
-            let written = text.filter { !$0.isEmpty }.joined(separator: "\n\n")
+            var written = text.filter { !$0.isEmpty }.joined(separator: "\n\n")
+            if block.isHidden == true, !written.isEmpty { written = "*(Nascosto nella pagina)*\n\n" + written }
             if !written.isEmpty { parts.append(written) }
         }
         return parts.joined(separator: "\n\n") + "\n"
     }
 
+    private static func describe(_ link: WebsiteBlock.Link) -> String { link.text.isEmpty ? link.url : "\(link.text) (\(link.url))" }
+
     // MARK: - Acceptance
+
+    /// The page's own part, as a visitor finds it. What only the drawing did not show (a closed tab) stays.
+    private static func isToRebuild(_ block: WebsiteBlock) -> Bool {
+        if block.isHidden == true, block.hiddenBy != WebsiteBlock.notDrawn { return false }
+        return block.region != .header && block.region != .footer
+    }
+
+    private func checks(_ layout: WebsitePageLayout.Screen?) -> WebsiteJSONValue {
+        guard let layout else { return .null }
+        func around(_ value: Double, _ tolerance: Double) -> WebsiteJSONValue {
+            .object(["value": .number(value), "min": .number((value * (1 - tolerance)).rounded()), "max": .number((value * (1 + tolerance)).rounded())])
+        }
+        let lists = layout.lists.map { list -> WebsiteJSONValue in
+            .object(["selector": .string(list.selector), "items": .int(Int64(list.items)), "columns": .int(Int64(list.columns)), "isCollection": .bool(list.isCollection)])
+        }
+        let header = layout.header.map { header -> WebsiteJSONValue in
+            .object(["isTransparent": header.isTransparent.map { .bool($0) } ?? .null, "position": .string(header.position), "height": .number(header.box.height)])
+        }
+        return .object(["width": .int(Int64(layout.width)), "pageHeight": around(Double(layout.height), 0.15),
+                        "contentWidth": layout.content.map { around($0.width, 0.1) } ?? .null, "header": header ?? .null, "lists": .array(lists)])
+    }
 
     /// What the rebuilt page must have. `null` is "the public page does not say".
     private func acceptance(_ details: WebsitePageDetails, _ shots: [WebsiteScreen: String]) -> WebsiteJSONValue {
         func text(_ value: String?) -> WebsiteJSONValue { value.map { .string($0) } ?? .null }
         func number(_ value: Int) -> WebsiteJSONValue { .int(Int64(value)) }
-        let files = files(details)
+        let files = files(details), blocks = details.blocks.filter(Self.isToRebuild)
         var words: [Substring] = [], headings: [WebsiteJSONValue] = []
-        let pieces = details.blocks.map { WebsiteHTML(fragment: $0.html) }
+        let pieces = blocks.map { WebsiteHTML(fragment: $0.html) }
         let plain = pieces.map { $0.plainText($0.all) }.filter { !$0.isEmpty }.joined(separator: " ").precomposedStringWithCanonicalMapping
         words = plain.split(separator: " ")
         for piece in pieces {
@@ -424,7 +491,7 @@ final class WebsiteExport {
             }
         }
         var links: [String: [WebsiteJSONValue]] = ["internal": [], "external": [], "other": []]
-        for link in details.blocks.flatMap(\.links) {
+        for link in blocks.flatMap(\.links) {
             let url = WebsiteURL(link.url)
             var entry: [String: WebsiteJSONValue] = ["text": .string(link.text), "url": .string(link.url)]
             let isOwn = url.map(copy.isOwn) ?? false
@@ -433,7 +500,7 @@ final class WebsiteExport {
             let kind: String = url == nil ? "other" : isOwn ? "internal" : "external"
             links[kind]!.append(.object(entry))
         }
-        let images = details.blocks.flatMap(\.images)
+        let images = blocks.flatMap(\.images)
         func reference(_ screen: WebsiteScreen) -> WebsiteJSONValue {
             guard let file = shots[screen], let shot = details.screenshots?[screen] else { return .null }
             return .object(["file": .string(file), "width": number(shot.width), "height": number(shot.height), "isCut": .bool(shot.isCut),
@@ -445,7 +512,7 @@ final class WebsiteExport {
             let address: String = WebsiteURL(image.url)?.secured.absolute ?? ""
             return .object(["file": text(files[address]), "url": .string(image.url), "alt": text(image.alt), "caption": text(image.caption)])
         }
-        let forms: [WebsiteJSONValue] = details.blocks.compactMap(\.form).map { form -> WebsiteJSONValue in
+        let forms: [WebsiteJSONValue] = blocks.compactMap(\.form).map { form -> WebsiteJSONValue in
             .object(["fields": number(form.fields.count), "submit": text(form.submit)])
         }
         let social: [String: WebsiteJSONValue] = details.social.mapValues { WebsiteJSONValue.string($0) }
@@ -453,7 +520,17 @@ final class WebsiteExport {
             "title": text(details.seoTitle), "description": text(details.seoDescription ?? details.description),
             "canonical": text(details.canonical), "robots": text(details.robots), "language": text(details.language), "social": .object(social),
         ]
+        func list(_ value: [String]?) -> WebsiteJSONValue { value.map { .array($0.map { .string($0) }) } ?? .null }
+        func neighbour(_ link: WebsiteBlock.Link?) -> WebsiteJSONValue {
+            link.map { .object(["text": .string($0.text), "url": .string($0.url), "page": text(WebsiteURL($0.url).flatMap(folder))]) } ?? .null
+        }
+        let article: [String: WebsiteJSONValue] = [
+            "published": text(details.published), "author": text(details.author), "tags": list(details.tags), "categories": list(details.categories),
+            "previous": neighbour(details.previous), "next": neighbour(details.next),
+        ]
+        let layout: [String: WebsiteJSONValue] = ["desktop": checks(details.layout?.desktop), "mobile": checks(details.layout?.mobile)]
         let all: [String: WebsiteJSONValue] = [
+            "article": .object(article), "layout": .object(layout), "blocksLeftOut": number(details.blocks.count - blocks.count),
             "version": .int(1), "url": .string(details.url), "title": .string(details.title), "itemTitle": text(details.itemTitle),
             "text": .object(plainText), "headings": .array(headings), "links": .object(links.mapValues { WebsiteJSONValue.array($0) }),
             "images": .object(["count": number(images.count), "items": .array(pictures)]), "forms": .array(forms), "seo": .object(seo),

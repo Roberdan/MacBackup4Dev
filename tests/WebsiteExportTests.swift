@@ -7,7 +7,7 @@ final class WebsiteExportTests {
     private struct Camera: WebsiteCamera {
         func shoot(_ page: URL, on screen: WebsiteScreen, probe: WebsiteProbe?, isCancelled: @escaping () -> Bool) throws -> WebsiteShot {
             let layout = WebsitePageLayout.Screen(width: Int(screen.size.width), height: 3000)
-            return WebsiteShot(data: Data("picture \(screen)".utf8), width: Int(screen.size.width), height: 3000, layout: layout)
+            return WebsiteShot(data: Data("picture \(screen)".utf8), width: Int(screen.size.width), height: 3000, layout: layout, styles: "p { }")
         }
     }
 
@@ -131,7 +131,7 @@ final class WebsiteExportTests {
 
             try expectEqual(try desk.names(""), ["GAPS.md", "REBUILD.md", "assets", "pages", "site.json"], "the folder")
             try expectEqual(try desk.names("pages"), ["blog-first"], "one page")
-            try expectEqual(try desk.names("pages/blog-first"), ["acceptance.json", "page.html", "page.json", "page.md", "shot-desktop.jpg", "shot-mobile.jpg"], "its files")
+            try expectEqual(try desk.names("pages/blog-first"), ["acceptance.json", "page.css", "page.html", "page.json", "page.md", "shot-desktop.jpg", "shot-mobile.jpg"], "its files")
             try expectEqual(try desk.names("assets"), ["app.js", "base.css", "bg.png", "blog.png", "font.woff2", "icon.png", "main.css"], "only what this page uses")
             try expectEqual(try desk.text("assets/blog.png"), "image /downloads/blog.png", "the file itself")
             try expectText(try desk.text("assets/main.css"), "@import \"base.css\"", "url(\"bg.png\")", "url(\"data:,\")")

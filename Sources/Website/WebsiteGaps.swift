@@ -4,7 +4,7 @@ import Foundation
 /// would end up on the new site.
 struct WebsiteGaps {
     enum Topic: Int, CaseIterable {
-        case copy, site, pages, files, forms, thirdParty, panel, warnings
+        case copy, site, pages, files, fonts, forms, thirdParty, panel, warnings
 
         var title: String {
             switch self {
@@ -12,6 +12,7 @@ struct WebsiteGaps {
             case .site: return "Il sito"
             case .pages: return "Pagine non esportate o non lette"
             case .files: return "File mancanti o da controllare"
+            case .fonts: return "Font"
             case .forms: return "Moduli"
             case .thirdParty: return "Contenuti forniti da altri"
             case .panel: return "Impostazioni del pannello"
@@ -87,6 +88,9 @@ struct WebsiteGaps {
 
         - `page.html` è senza script: menu a tendina, gallerie e altri movimenti non funzionano. Il codice trovato è in `site.json`, parte `code`.
         - Le immagini delle pagine sono scattate senza rete: ciò che forniscono altri servizi non si vede.
+        - Misure, colonne e font usati (`layout` e `fonts` in `page.json`) vengono da quelle stesse immagini, fatte da WebKit a 1440 e 390 punti:
+          ciò che si muove, si apre o arriva da altri servizi può essere misurato in modo diverso da come lo vede un visitatore.
+        - `page.css` ha solo le regole degli elementi presenti quando la pagina è stata disegnata; il resto è nei file `.css` di `assets/`.
         - Il CSS è quello pubblico, già elaborato dalla piattaforma: non è quello scritto dall'autore nel pannello.
         - Le impostazioni dei blocchi ci sono solo dove `settingsKnown` è `true` in `page.json`.
 
@@ -133,7 +137,8 @@ struct WebsiteRebuildGuide {
         | File | Contenuto |
         | --- | --- |
         | `site.json` | impostazioni pubbliche, menu, lingue, rinvii, codice trovato, elenco di pagine e file |
-        | `pages/<nome>/page.json` | la pagina a blocchi, in ordine; `file` dice dov'è ogni immagine |
+        | `pages/<nome>/page.json` | la pagina a blocchi, in ordine; `file` dice dov'è ogni immagine, `layout` le misure, `fonts` i font, `html` e `body` le classi da cui dipende il CSS |
+        | `pages/<nome>/page.css` | solo le regole di stile che servono a questa pagina: parti da qui, non dai `.css` interi |
         | `pages/<nome>/page.md` | il testo, da leggere |
         | `pages/<nome>/page.html` | la pagina com'era, senza script, con i file di questa cartella |
         | `pages/<nome>/shot-desktop.jpg`, `shot-mobile.jpg` | com'era a 1440 e 390 punti, se scattata |
@@ -152,6 +157,18 @@ struct WebsiteRebuildGuide {
 
             """
         }
+        out += """
+
+        ## Come leggere l'aspetto
+
+        - **Classi e id di `<html>` e `<body>`** (`html` e `body` in `page.json`): molte regole di `page.css` valgono solo con quelle. Se usi il CSS così com'è, rimettile.
+        - **Blocchi**: `region` dice in che parte della pagina sono (`header`, `banner`, `content`, `pre-footer`, `footer`, `sidebar`). Quelli con `isHidden` a `true` non si vedono:
+          `hiddenBy` dice perché, e `not drawn` vuol dire che non si vedevano solo in quel momento (una scheda chiusa, un menu).
+        - **Misure** (`layout.desktop` a 1440 punti, `layout.mobile` a 390): posizione e dimensioni di ogni blocco, larghezza della colonna dei contenuti (`content`),
+          colonne degli elenchi (`lists`), testata trasparente o no. Sono misure, non stime: usale al posto dell'occhio.
+        - **Le immagini delle pagine sono fatte senza rete.** Se un font manca (è scritto in `GAPS.md`) mostrano un font di ripiego: non copiarlo, cerca quello giusto.
+
+        """
         out += "\n## Ordine\n\nOgni passo si appoggia ai precedenti. Alla fine di ognuno fermati al controllo.\n"
         for (index, step) in steps.enumerated() {
             out += "\n### \(index + 1). \(step.title)\n\n\(step.work)\n\n- [ ] Controllo: \(step.check)\n"
@@ -165,6 +182,9 @@ struct WebsiteRebuildGuide {
         - `text.plain`: il testo dei blocchi in ordine, con uno spazio solo fra le parole, in Unicode NFC. `text.sha256` è l'hash dei suoi byte UTF-8:
           se non coincide, confronta i due testi e spiega ogni differenza.
         - `headings`, `links`, `images`: stessi titoli e livelli, stessi collegamenti (quelli interni verso le pagine nuove), stesso numero di immagini, stessi testi alternativi.
+        - `article`: autore, etichette, categorie, articolo precedente e successivo. `null` vuol dire che la pagina non lo dice.
+        - `layout`: a 1440 e a 390 punti di larghezza, altezza della pagina entro il 15% e colonna dei contenuti entro il 10% (`min` e `max`), stesso numero di colonne
+          in ogni elenco, testata trasparente o piena come l'originale. Se manca un font l'altezza può uscire dai limiti: dillo.
         - `seo`: titolo, descrizione, indirizzo canonico, lingua e campi per i social.
         - `reference`: apri la pagina rifatta alla stessa larghezza e mettila accanto all'immagine.
 
@@ -183,7 +203,7 @@ struct WebsiteRebuildGuide {
     private var wholeSite: [Step] {
         [
             .init(title: "Impostazioni", work: "Nome, lingua e fuso orario da `site.json`, parti `settings` e `languages`.\(panel)", check: "nome e lingua coincidono; il sito nuovo non è visibile al pubblico né ai motori di ricerca."),
-            .init(title: "Design e CSS", work: "Colori, griglia, spazi e stili dai file `.css` in `assets/` (`site.json`, `code.styleSheets`) e dalle immagini delle pagine.\(panel)", check: "una pagina vuota con testata e piè di pagina somiglia all'originale, larga e stretta."),
+            .init(title: "Design e CSS", work: "Colori, griglia, spazi e stili da `page.css` di ogni pagina, dai file `.css` in `assets/` (`site.json`, `code.styleSheets`) e dalle immagini delle pagine.\(panel)", check: "una pagina vuota con testata e piè di pagina somiglia all'originale, larga e stretta."),
             .init(title: "Font e logo", work: "Font e logo sono in `assets/`. Verifica che la licenza dei font valga anche sul sito nuovo.", check: "titoli e testo usano i font giusti, il logo è nitido."),
             .init(title: "File", work: "Carica ciò che resta di `assets/`. In `site.json`, `assets` dice da quale indirizzo veniva ogni file.", check: "il numero di file caricati è quello di `site.json`."),
             .init(title: "Raccolte", work: "Crea blog, gallerie, eventi e prodotti: `collection` e `items` in `page.json`, `parent` in `site.json`.", check: "ogni raccolta esiste, ancora vuota, con l'indirizzo che aveva."),
@@ -201,7 +221,7 @@ struct WebsiteRebuildGuide {
 
     private func part(_ what: String) -> [Step] {
         [
-            .init(title: "Dove va", work: "Trova il sito in cui rimettere \(what). Se esiste ancora il suo design, usalo: non rifarlo. Altrimenti prendi stili e font dai `.css` in `assets/`.\(panel)", check: "è chiaro dove andrà, e che cosa c'è già a quell'indirizzo. Fai una copia di ciò che verrebbe sostituito."),
+            .init(title: "Dove va", work: "Trova il sito in cui rimettere \(what). Se esiste ancora il suo design, usalo: non rifarlo. Altrimenti prendi gli stili da `page.css` e i font da `assets/`.\(panel)", check: "è chiaro dove andrà, e che cosa c'è già a quell'indirizzo. Fai una copia di ciò che verrebbe sostituito."),
             .init(title: "File", work: "Carica da `assets/` solo ciò che non c'è già.", check: "ogni `file` di `page.json` ha un posto."),
             .init(title: "Contenuto", work: "Rifai \(what) in bozza, a blocchi, da `page.json`, tenendo gli indirizzi originali.", check: "supera ogni `acceptance.json`."),
             .init(title: "Collegamenti e menu", work: "I collegamenti a pagine fuori da questa cartella, o a un indirizzo che rinvia altrove, hanno `page` a `null` in `acceptance.json`: verifica dove portano. La voce di menu è in `site.json`, parte `navigation`.", check: "nessun collegamento porta nel vuoto."),
