@@ -78,6 +78,7 @@ struct TestRunner {
         let squarespace = WebsiteSquarespaceTests()
         let websiteCLI = WebsiteCLITests()
         let screenshots = WebsiteScreenshotTests()
+        let rebuild = WebsiteRebuildTests()
         let websiteUI = WebsiteUITests()
         let panel = WebsitePanelTests()
         let export = WebsiteExportTests()
@@ -483,6 +484,12 @@ struct TestRunner {
             ("Website.previewCommand", export.test_previewCommandStops),
             ("Website.previewWindow", export.test_windowExportsAndPreviews),
             ("Website.previewProcess", export.test_processSaysItsAddress),
+            ("Website.regions", rebuild.test_regionsAndHiddenBlocks),
+            ("Website.videos", rebuild.test_videosHaveTheirFields),
+            ("Website.neighbours", rebuild.test_articlesKnowTheirNeighbours),
+            ("Website.fontsOfOthers", rebuild.test_onlyFontsAreAskedToOthers),
+            ("Website.layout", rebuild.test_layoutIsMeasuredAndExported),
+            ("Website.noMeasures", rebuild.test_aPageWithoutMeasuresSaysSo),
             ("Website.shotCopy", screenshots.test_copyNeedsNothingElse),
             ("Website.shotLazyImages", screenshots.test_lazyImagesAreShown),
             ("Website.shotOldPNGAndCut", screenshots.test_oldPNGsAreReplacedAndCutsAreSaid),
