@@ -87,10 +87,11 @@ enum SpaceBudget {
 
     /// What one snapshot added: copied files plus its database copies, which are written anew
     /// each time (a hard-linked, reused PostgreSQL dump adds nothing) and are not in `bytesCopied` (measured 2026-11-30: 1.5 GB of files, 12.9 GB of
-    /// databases in one backup).
+    /// databases in one backup). Compressed copies count for the space they really take.
     static func added(by manifest: SnapshotManifest?) -> UInt64 {
         guard let manifest else { return 0 }
-        return manifest.bytesCopied + manifest.databases.filter { $0.file != nil && $0.reused != true }.reduce(0) { $0 + $1.bytes }
+        let saved = min(manifest.compression?.savedBytes ?? 0, manifest.bytesCopied)
+        return manifest.bytesCopied - saved + manifest.databases.filter { $0.file != nil && $0.reused != true }.reduce(0) { $0 + $1.bytes }
     }
 
     static func appliesTo(_ config: Config) -> Bool { config.encryption.setup != nil }

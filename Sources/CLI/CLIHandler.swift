@@ -41,6 +41,8 @@ enum CLIHandler {
             case "discover": try runDiscover(subArgs: subArgs)
             case "errors": runErrors(subArgs: subArgs)
             case "snapshots": try runSnapshots(configPath: configPath)
+            case "perf": try runPerf(subArgs: subArgs, configPath: configPath)
+            case "measure-compression": try runMeasureCompression(subArgs: subArgs)
             case "coverage": try runCoverage(subArgs: subArgs, configPath: configPath)
             case "cleanup-worktrees":
                 let cfg = try loadConfig(configPath: configPath)
@@ -93,7 +95,7 @@ enum CLIHandler {
 
     static func commandNeedsConfig(_ command: String) -> Bool {
         ["backup", "stop", "list", "status", "prune", "restore", "config", "schedule", "errors",
-         "snapshots", "coverage", "versions", "find", "topics", "restore-topic", "restore-file",
+         "snapshots", "perf", "coverage", "versions", "find", "topics", "restore-topic", "restore-file",
          "export-database", "new-mac"].contains(command)
     }
 
@@ -127,6 +129,9 @@ enum CLIHandler {
 
         Ripristino e sicurezza (3.0):
           snapshots                     Elenco snapshot: completo / incompleto / non verificato
+          perf [--last N]               Tempi di ogni fase degli ultimi backup completi (default 10)
+          measure-compression <cartella> [--to <cartella>] [--max-mb N]
+                                        Quanto spazio e tempo costa comprimere una copia di prova
           coverage [--days N]           Cartelle attive e database che il backup non salva
           cleanup-worktrees             Rimuove le copie di worktree non più presenti sul Mac (tiene quelle con file ignorati da git)
           versions <file>               Tutte le versioni di un file negli snapshot

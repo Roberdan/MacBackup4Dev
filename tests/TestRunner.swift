@@ -93,9 +93,25 @@ struct TestRunner {
         let postgres = PostgresBackupTests()
         let databaseSaving = DatabaseSavingTests()
         let backupEnd = BackupEndTests()
+        let compression = CompressionTests()
+        let perf = PerfTests()
 
         var suites: [(String, TestClosure)] = [
             ("EngineDatabases.sqliteCompressed", databaseSaving.test_sqliteCopiesAreCompressedAndRestorable),
+            ("Compression.identicalAndReused", compression.test_copiesReadBackIdenticalAndAreReusedByTheNextBackup),
+            ("Compression.restoreAndUndo", compression.test_restoreAndUndoGiveBackTheOriginals),
+            ("Compression.signedApp", compression.test_signedAppStaysValidCompressedAndRestored),
+            ("Compression.failureLeavesUsualCopy", compression.test_anyFailureLeavesTheUsualCopy),
+            ("Compression.sourceChanged", compression.test_sourceChangedMeanwhileFallsBack),
+            ("Compression.sameAttributes", compression.test_sameAttributesAsTheUsualCopy),
+            ("Compression.leftToUsualCopy", compression.test_whatIsLeftToTheUsualCopy),
+            ("Compression.cloudOnly", compression.test_cloudOnlyFileIsStillLinkedWithoutCompressing),
+            ("Compression.encryptedStoreAndExFAT", compression.test_encryptedStoreCompressesByDefaultAndExFATNever),
+            ("Compression.setting", compression.test_settingSurvivesSavingAndIsAbsentUnlessChosen),
+            ("Compression.measure", compression.test_measureOnlyReadsTheFolder),
+            ("Perf.phasesRecorded", perf.test_everyPhaseIsRecordedInManifestStatusAndLog),
+            ("Perf.nasClosing", perf.test_nasConnectionAndClosingAreMeasured),
+            ("Perf.table", perf.test_perfTableReadsOldAndNewManifests),
             ("EngineDatabases.recognised", engineDatabases.test_recognisesOnlyKnownEngineDatabasesInsideAChromiumProfile),
             ("EngineDatabases.notProposed", engineDatabases.test_discoveryNeverProposesEngineDatabases),
             ("EngineDatabases.ignoredAndCleaned", engineDatabases.test_savedEngineDatabasesAreIgnoredAndCleanedFromTheSettings),

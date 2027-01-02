@@ -25,6 +25,10 @@ struct BackupStatusFile: Codable {
     /// Items added to the settings by themselves for the last backup; nil in status files from
     /// before 4.3.2, where nobody recorded it.
     var autoIncluded: [String]?
+    /// Phases of the running backup so far, or of the last one.
+    var timings: PhaseTimings?
+    /// Closing the store after the last backup, until the next snapshot records it.
+    var storeClose: PhaseTimings.StoreClose?
 
     var finalizationStepDate: Date? {
         guard state == "running", phase == "finalizing",
@@ -90,6 +94,8 @@ struct BackupStatusFile: Codable {
         case finalizationStepStartedAt = "finalization_step_started_at"
         case applications
         case autoIncluded = "auto_included"
+        case timings
+        case storeClose = "store_close"
     }
 
     init(state: String = "idle", phase: String = "",
@@ -160,6 +166,14 @@ final class StatusWriter {
 
     func write(status: BackupStatusFile) throws {
         try writeJSON(status, to: URL(fileURLWithPath: statusPath))
+    }
+
+    /// The store is closed after the run wrote its last status.
+    func recordStoreClose(snapshot: String, seconds: Double) throws {
+        guard var status = read() else { return }
+        status.storeClose = PhaseTimings.StoreClose(snapshot: snapshot, seconds: seconds)
+        if status.lastSnapshot == snapshot { status.timings?.seconds[BackupPhase.storeClose.rawValue] = seconds }
+        try write(status: status)
     }
 
     func writeErrors(errors: BackupErrorFile) throws {

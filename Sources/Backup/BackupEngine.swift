@@ -24,6 +24,10 @@ struct BackupRunOptions {
     var applicationCaptureInterval: TimeInterval = AppCapture.captureInterval
     /// Items `AutomaticCoverage` added to the settings just before this run (`~/` form).
     var automaticallyIncluded: [String] = []
+    /// Phases timed before the engine started (preparation, NAS connection).
+    var earlierPhases: [BackupPhase: Double] = [:]
+    /// Tests replace the compressed copy to make it fail or to change the source meanwhile.
+    var copyCompressed: StoreCompression.Copy = { try FileCompression.copy(from: $0, to: $1) }
     /// Explicit CLI confirmation, never saved as a preference or inherited by another run.
     var cleanupConfirmation: CleanupConfirmation? = nil
 }
@@ -96,6 +100,8 @@ enum BackupEngine {
                     options: BackupRunOptions = BackupRunOptions()) async throws -> BackupRunResult? {
         let token = CancelToken()
         currentLock.withLock { current = token }
+        let clock = PhaseClock(earlier: options.earlierPhases)
+        clock.enter(.checks)
         let destPath = config.destination.path
         let destURL = URL(fileURLWithPath: destPath)
         let home = options.home
@@ -152,7 +158,9 @@ enum BackupEngine {
         // The backups are being moved to another disk or NAS: their image must not change now.
         if DestinationMove.isMoving { throw DestinationMove.MoveError.moving }
         // Encrypted store: open it first (password from the Keychain) when its disk is there.
+        clock.enter(.storeOpen)
         try EncryptedStore.ensureOpen(config)
+        clock.enter(.checks)
         guard isVolumeReallyMounted(destPath) else { throw BackupError.volumeNotMounted(destPath) }
         // An encrypted store can stay mounted after its disk is gone (scar 2026-10-11: the
         // unmount was refused, then the cable was pulled). Never write into or prune it.
@@ -207,6 +215,11 @@ enum BackupEngine {
             }
         }
 
+        let compressing = StoreCompression.isEnabled(config)
+        let compression = compressing ? StoreCompression(copy: options.copyCompressed) : nil
+        let applicationCompression = compressing ? StoreCompression(copy: options.copyCompressed) : nil
+        Log.info("Compression of new copies: \(compressing ? "on" : "off")")
+
         let latestBackup = findLatestBackup(at: destURL)
         let formatter = DateFormatter()
         formatter.dateFormat = "yyyy-MM-dd_HHmmss"
@@ -221,6 +234,14 @@ enum BackupEngine {
         try FileManager.default.createDirectory(at: inProgressURL, withIntermediateDirectories: true)
 
         var status = statusWriter.read() ?? BackupStatusFile()
+        let previousStoreClose = status.storeClose
+        func timings() -> PhaseTimings {
+            let elapsed = clock.elapsed
+            return PhaseTimings(seconds: elapsed.seconds, totalSeconds: elapsed.total,
+                                destination: PhaseTimings.destinationKind(config),
+                                copyWorkerSeconds: elapsed.workers, previousStoreClose: previousStoreClose)
+        }
+        status.timings = timings()
         // The menu must show a running backup while old runs are removed: on a slow encrypted
         // disk that took minutes each (2026-11-01: the menu said "Backup interrotto" meanwhile).
         status.state = "running"
@@ -280,7 +301,10 @@ enum BackupEngine {
         let (stream, continuation) = AsyncStream<FileEntry>.makeStream(bufferingPolicy: .unbounded)
         let slots = QueueGate(limit: QUEUE_LIMIT)
 
+        clock.enter(.copy)
         let walkerTask = Task.detached(priority: WORK_PRIORITY) {
+            let scanStarted = PhaseClock.now()
+            defer { clock.record(.scan, PhaseClock.now() - scanStarted) }
             FileScanner.walk(sources: sourceURLs, basePaths: homeBasePaths,
                            excludeFilter: excludeFilter,
                            onTraversalError: { path, error in
@@ -351,10 +375,13 @@ enum BackupEngine {
                     let completeFile = previousComplete.map { $0.url.appendingPathComponent(file.relativePath).path }
 
                     group.addTask(priority: WORK_PRIORITY) {
-                        (await BackupEngine.processFile(entry: file, destFile: destFile,
-                                                        prevFile: prevFile, completeFile: completeFile,
-                                                        protectionGuard: protectionGuard,
-                                                        directories: directories), file)
+                        let started = PhaseClock.now()
+                        defer { clock.addWorker(PhaseClock.now() - started) }
+                        return (await BackupEngine.processFile(entry: file, destFile: destFile,
+                                                               prevFile: prevFile, completeFile: completeFile,
+                                                               protectionGuard: protectionGuard,
+                                                               directories: directories,
+                                                               compression: compression), file)
                     }
                     inFlight += 1
 
@@ -419,9 +446,11 @@ enum BackupEngine {
         status.etaSecs = 0
         func reportFinalization(_ message: String) {
             status.beginFinalizationStep(message, at: options.now())
+            status.timings = timings()
             do { try statusWriter.write(status: status) }
             catch { Log.error("Status write failed during finalization: \(error)") }
         }
+        clock.enter(.git)
         reportFinalization("Cerco i repository da proteggere…")
         let gitRecords = options.captureGit
             ? GitSafety.captureAll(sources: allPaths, excludeFilter: excludeFilter, home: home, into: inProgressURL,
@@ -437,6 +466,7 @@ enum BackupEngine {
         // check's file. Bounded and on a thread of its own: it never holds the backup.
         var coverage: CoverageReport?
         var savedByItself: [CoverageGap] = []
+        clock.enter(.coverage)
         if options.auditCoverage {
             reportFinalization("Controllo la copertura del backup…")
             let report = CoverageAuditor.boundedReport(
@@ -461,6 +491,7 @@ enum BackupEngine {
             databases.sqlite.append(database.path)
             Log.info("Saved by this backup, added to the settings by the next one: \(database.path)")
         }
+        clock.enter(.databases)
         reportFinalization("Preparo le copie dei database…")
         let dbRecords = options.captureDatabases
             ? DatabaseDumps.captureAll(config: databases, home: home, into: inProgressURL,
@@ -476,10 +507,17 @@ enum BackupEngine {
             abandonCancelledBackup()
             return nil
         }
+        clock.enter(.applications)
         var applicationReport: AppCapture.Report?
         if options.captureApplications && config.applications.capture {
             var copyOptions = options.applicationCopyOptions
             let externallyCancelled = copyOptions.isCancelled
+            if let applicationCompression {
+                let plainCopy = copyOptions.copyFile
+                copyOptions.copyFile = { source, target in
+                    if !applicationCompression.copy(from: source, to: target) { try plainCopy(source, target) }
+                }
+            }
             copyOptions.isCancelled = { token.isCancelled || Task.isCancelled || externallyCancelled() }
             let holder = SnapshotCatalog.latestComplete(at: destURL).flatMap { AppCapture.holder(of: $0.url) }
             let capturedAt = holder.flatMap { RetentionManager.parseBackupName($0.lastPathComponent) }
@@ -509,6 +547,7 @@ enum BackupEngine {
             abandonCancelledBackup()
             return nil
         }
+        clock.enter(.finalize)
         reportFinalization("Verifico e completo lo snapshot…")
         let traversalCount = counts.traversalErrors.count
         let copyErrors = errorList.count - traversalCount
@@ -537,7 +576,10 @@ enum BackupEngine {
             databaseFailures: dbRecords.compactMap { r in r.error.map { "\(r.source) (\($0))" } },
             shrinkWarning: shrink, otherReasons: sourceReasons)
 
-        let manifest = SnapshotManifest(
+        func gained(_ compression: StoreCompression?) -> StoreCompression.Summary? {
+            compression.map(\.summary).flatMap { $0.files > 0 || $0.failures > 0 ? $0 : nil }
+        }
+        var manifest = SnapshotManifest(
             appVersion: appVersionString(), host: Host.current().localizedName ?? ProcessInfo.processInfo.hostName,
             startedAt: ISO8601DateFormatter().string(from: startTime),
             finishedAt: ISO8601DateFormatter().string(from: options.now()),
@@ -549,7 +591,9 @@ enum BackupEngine {
             git: gitRecords, databases: dbRecords, shrinkWarning: shrink,
             complete: complete, incompleteReasons: reasons, applications: applicationReport?.summary,
             automaticallyIncluded: additions.isEmpty ? nil : additions,
-            cleanupConfirmation: acceptedCleanup)
+            cleanupConfirmation: acceptedCleanup,
+            compression: gained(compression), applicationCompression: gained(applicationCompression),
+            timings: timings())
         try manifest.write(to: inProgressURL)
 
         let finalURL = destURL.appendingPathComponent(timestamp)
@@ -573,6 +617,7 @@ enum BackupEngine {
         }
 
         if options.captureEnvironment {
+            clock.enter(.environment)
             reportFinalization("Registro l'ambiente di sviluppo…")
             // Run AFTER backup completes, in a non-interactive shell to avoid triggering kaku/dotfile managers
             Log.info("Capturing environment snapshot...")
@@ -583,6 +628,7 @@ enum BackupEngine {
         // Maintenance of old snapshots comes after the copy: searching them takes up to 30 s, nothing
         // here depends on it, and the copy no longer waits for it. The disk priority is still lowered,
         // and the snapshot just made cannot hold a saved worktree: it is left alone.
+        clock.enter(.worktrees)
         reportFinalization("Pulisco le vecchie copie di worktree…")
         if options.cleanupConfirmation == nil {
             do {
@@ -592,6 +638,14 @@ enum BackupEngine {
                 Log.warn("Worktree cleanup deferred; backup will continue: \(error.localizedDescription)")
             }
         }
+
+        // The snapshot is already good: its manifest is only completed with the phases that came after it.
+        clock.end()
+        let measured = timings()
+        manifest.timings = measured
+        do { try manifest.write(to: finalURL) }
+        catch { Log.warn("Phase timings not recorded in the manifest: \(error.localizedDescription)") }
+        logPhases(measured, manifest: manifest)
 
         if !errorList.isEmpty || !skipList.isEmpty {
             // F-06: Use ErrorReporter for semantic keys (permission_denied, not_found, etc.)
@@ -620,6 +674,8 @@ enum BackupEngine {
         status.lastResult = complete ? "complete" : "incomplete"
         status.incompleteReasons = reasons
         status.lastSnapshot = timestamp
+        status.timings = measured
+        status.storeClose = nil
         status.applications = applicationReport?.summary
         if complete { status.lastCompleteAt = status.lastCompleted }
         else if status.lastCompleteAt == nil, let prev = previousComplete {
@@ -627,6 +683,31 @@ enum BackupEngine {
         }
         do { try statusWriter.write(status: status) } catch { Log.error("Status write failed at completion: \(error)") }
         return BackupRunResult(snapshot: finalURL, manifest: manifest)
+    }
+
+    /// One line per phase in the log (the ones before the engine were logged when it started).
+    private static func logPhases(_ timings: PhaseTimings, manifest: SnapshotManifest) {
+        for phase in BackupPhase.allCases where phase != .prepare && phase != .nasMount {
+            guard let seconds = timings[phase] else { continue }
+            var detail = ""
+            if phase == .copy {
+                detail = " · \(manifest.filesCopied) files, \(formatBytes(manifest.bytesCopied))"
+                if let speed = PhaseTimings.megabytesPerSecond(manifest.bytesCopied, seconds) {
+                    detail += String(format: ", %.1f MB/s", speed)
+                }
+                if let compression = manifest.compression {
+                    detail += " · compressed \(compression.files) files, saved \(formatBytes(compression.savedBytes))"
+                    if let workers = timings.copyWorkerSeconds, workers > 0 {
+                        detail += String(format: ", %.0f%% of the copy work", compression.seconds / workers * 100)
+                    }
+                    if compression.failures > 0 { detail += ", \(compression.failures) kept plain after an error" }
+                }
+            } else if phase == .applications, let compression = manifest.applicationCompression {
+                detail = " · compressed \(compression.files) files, saved \(formatBytes(compression.savedBytes))"
+            }
+            PhaseClock.log(phase, seconds, detail: detail)
+        }
+        Log.info("Backup measured: \(String(format: "%.2f", timings.totalSeconds)) s in total")
     }
 
     /// Bounded count of the files in a snapshot (old snapshots have no manifest).
