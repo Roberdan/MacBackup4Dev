@@ -47,6 +47,14 @@ struct PopoverView: View {
             }
             primaryActions.disabled(state.isCleaning || state.isEjecting)
             tiles.disabled(state.isCleaning || state.isEjecting)
+            if let line = state.websitesLine {
+                Button { state.onRequestWebsites?() } label: {
+                    Label(line, systemImage: "globe").lineLimit(1).truncationMode(.middle)
+                        .font(.system(size: 11)).foregroundColor(Look.orange)
+                }
+                .buttonStyle(.plain)
+                .help("Apri «Siti web»")
+            }
             if let error = state.loginItemError {
                 VStack(alignment: .leading, spacing: 5) {
                     Text("Avvio al login non modificato")
@@ -747,6 +755,8 @@ struct PopoverView: View {
                  enabled: state.canChangeDestination, action: { state.onRequestDestination?() }),
             Tile(id: "Avvia al login\n\(state.loginItemLabel)", icon: "power.circle", tint: Look.blue,
                  enabled: state.onRequestLoginItem != nil, action: { state.onRequestLoginItem?() }),
+            Tile(id: "Siti web", icon: "globe", tint: Look.green,
+                 enabled: state.config != nil, action: { state.onRequestWebsites?() }),
         ]
         if state.canUndo {
             out.insert(Tile(id: "Annulla ripristino", icon: "arrow.uturn.backward", tint: Look.red, enabled: true,

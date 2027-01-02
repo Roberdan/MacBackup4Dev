@@ -1,0 +1,2 @@
+# Synthetic, truncated test values used by the secret-redaction tests (never real credentials).
+fe945c84a68de88ff5b8715f6223a32282b3a156:tests/WebsitePanelTests.swift:generic-api-key:112

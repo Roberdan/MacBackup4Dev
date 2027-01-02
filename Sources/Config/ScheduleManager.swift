@@ -132,7 +132,8 @@ enum ScheduleManager {
 
     /// True while launchd reports a process for the scheduled job. Errors other than
     /// "not loaded" are thrown: an unknown state must not be treated as idle.
-    static func scheduleJobIsRunning(launchctl: LaunchctlRunner = { runLaunchctl(arguments: $0) }) throws -> Bool {
+    static func scheduleJobIsRunning(label: String = label,
+                                     launchctl: LaunchctlRunner = { runLaunchctl(arguments: $0) }) throws -> Bool {
         let result = launchctl(["list", label])
         guard result.status == 0 else {
             if result.stderr.lowercased().contains("could not find service") { return false }
@@ -188,11 +189,12 @@ enum ScheduleManager {
         }
     }
 
-    static func removeSchedule() throws {
+    static func removeSchedule(path: URL = plistPath,
+                               launchctl: LaunchctlRunner = { runLaunchctl(arguments: $0) }) throws {
         let fm = FileManager.default
-        if fm.fileExists(atPath: plistPath.path) {
+        if fm.fileExists(atPath: path.path) {
             // F-11: bootout instead of legacy unload
-            let result = runLaunchctl(arguments: ["bootout", "gui/\(getuid())", plistPath.path])
+            let result = launchctl(["bootout", "gui/\(getuid())", path.path])
             if result.status != 0 {
                 let stderr = result.stderr.lowercased()
                 if !stderr.contains("could not find specified service")
@@ -201,7 +203,7 @@ enum ScheduleManager {
                     throw scheduleError("Failed to bootout schedule: \(result.stderr)")
                 }
             }
-            try fm.removeItem(at: plistPath)
+            try fm.removeItem(at: path)
         }
     }
 
@@ -252,6 +254,12 @@ enum ScheduleManager {
     }
 
     private static func generatePlistBody(_ scheduleBlock: String) -> String {
+        plist(label: label, arguments: ["backup", "--scheduled"], runAtLoad: true,
+              log: logPath, errorLog: errorLogPath, schedule: scheduleBlock)
+    }
+
+    /// The property list of any job of this app.
+    static func plist(label: String, arguments: [String], runAtLoad: Bool, log: URL, errorLog: URL, schedule: String) -> String {
         """
         <?xml version="1.0" encoding="UTF-8"?>
         <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -261,21 +269,19 @@ enum ScheduleManager {
             <string>\(label)</string>
             <key>ProgramArguments</key>
             <array>
-                <string>\(binaryPath)</string>
-                <string>backup</string>
-                <string>--scheduled</string>
+                \(([binaryPath] + arguments).map { "<string>\($0)</string>" }.joined(separator: "\n                "))
             </array>
             <key>RunAtLoad</key>
-            <true/>
+            <\(runAtLoad)/>
             <key>Nice</key>
             <integer>10</integer>
             <key>LowPriorityIO</key>
             <true/>
             <key>StandardOutPath</key>
-            <string>\(logPath.path)</string>
+            <string>\(log.path)</string>
             <key>StandardErrorPath</key>
-            <string>\(errorLogPath.path)</string>
-            \(scheduleBlock)
+            <string>\(errorLog.path)</string>
+            \(schedule)
         </dict>
         </plist>
         """
@@ -336,7 +342,7 @@ enum ScheduleManager {
         return "pianificazione spostata"
     }
 
-    private static func runLaunchctl(arguments: [String]) -> (status: Int32, stdout: String, stderr: String) {
+    static func runLaunchctl(arguments: [String]) -> (status: Int32, stdout: String, stderr: String) {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/launchctl")
         process.arguments = arguments

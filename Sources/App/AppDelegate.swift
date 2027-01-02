@@ -108,6 +108,16 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     private var destinationWC: DestinationWindowController?
     private var destinationModel: DestinationModel?
     private var spaceLimitWC: SpaceLimitWindowController?
+    private var websitesWC: WebsitesWindowController?
+    /// Alive without its window: it finds the sites that need the user and the automatic copies missed.
+    private lazy var websites: WebsitesModel = {
+        let model = WebsitesModel()
+        model.onChange = { [weak self, weak model] in
+            guard let self, let model, self.uiState.websitesLine != model.menuLine else { return }
+            self.uiState.websitesLine = model.menuLine
+        }
+        return model
+    }()
     private var spaceLimitChecking = false
     private var spaceLimitWarned: Date?
     /// A NAS connected by the app for a restore is released after this long without use.
@@ -190,6 +200,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         uiState.onRequestOnboarding = { [weak self] in self?.showOnboarding() }
         uiState.onRequestEncryption = { [weak self] in self?.showEncryptionSetup() }
         uiState.onRequestDestination = { [weak self] in self?.showDestination() }
+        uiState.onRequestWebsites = { [weak self] in self?.showWebsites() }
         uiState.onSetSchedule = { [weak self] option in self?.handleSetSchedule(option) }
         uiState.onRequestScheduleMenu = { [weak self] in self?.handleRequestScheduleMenu() }
         uiState.onRequestCleanupMenu = { [weak self] in self?.handleRequestCleanupMenu() }
@@ -517,7 +528,25 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func refreshSchedulesWhenIdle() {
         scheduleRefresher.run()
+        websiteScheduleRefresher.run()
     }
+
+    /// The same for the copies of the websites, whose job never waits for the backup disk.
+    private lazy var websiteScheduleRefresher = ScheduleRegistrationRefresher(
+        isBusy: { [weak self] in self?.uiState.isUpdating ?? true },
+        refresh: {
+            guard let config = try? Config.load(from: Config.defaultPath) else { return .notNeeded }
+            return try WebsiteAgent(home: AppIdentity.home).refreshRegistration(for: config.websiteSites().sites)
+        },
+        scheduleRetry: { delay, work in
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { MainActor.assumeIsolated { work() } }
+        },
+        updateScheduleLabel: { [weak self] in self?.websites.refresh(askingLaunchd: true) },
+        reportFailure: { [weak self] readable, error in
+            Log.error("Website schedule registration refresh failed: \(error.localizedDescription)")
+            self?.sendNotification(title: "Copia automatica dei siti non aggiornata", body: readable)
+        },
+        onFinished: {}, failureMessage: WebsiteAgent.refreshFailureMessage)
 
     private func migrateLegacyScheduleAgent() {
         let legacy = AppIdentity.home + "/Library/LaunchAgents/\(AppIdentity.legacyLaunchAgentLabel).plist"
@@ -1208,6 +1237,14 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         destinationWC = wc
     }
 
+    // MARK: - Websites
+
+    private func showWebsites() {
+        popover.performClose(nil)
+        if websitesWC == nil { websitesWC = WebsitesWindowController(model: websites) }
+        websitesWC?.present()
+    }
+
     private func handleOpenFolder() {
         guard requireBackupAccess(restoring: false), let config else { return }
         if !NSWorkspace.shared.open(URL(fileURLWithPath: config.destination.path)) {
@@ -1484,13 +1521,16 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         guard !uiState.isUpdating else { return }
         // "Aggiorna" pressed during a backup still counts as asked by hand when it ends.
         let byHand = userInitiated || updateRequestedByHand
-        if isBusyForUpdate {
+        // A copy or an export of a website runs from this very bundle: replaced now, it could fail.
+        if isBusyForUpdate || websites.holdsTheApp {
             // Automatic: `updateRetry` tries again as soon as the disk is quiet. Asked by hand: say why not now.
             updateRetry.deferred()
             if userInitiated {
                 updateRequestedByHand = true
                 sendNotification(title: "Aggiornamento rimandato",
-                                 body: "C'è un'operazione sul disco in corso: aggiorno appena finisce.")
+                                 body: websites.holdsTheApp && !isDiskBusy
+                                    ? "La copia o l'esportazione di un sito web è in corso: aggiorno appena finisce."
+                                    : "C'è un'operazione sul disco in corso: aggiorno appena finisce.")
             }
             return
         }
@@ -1517,7 +1557,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                     guard let scheduled else { return false }
                     return await MainActor.run { [weak self] in
                         guard let self else { return false }
-                        guard !scheduled, !self.isDiskBusy else {
+                        guard !scheduled, !self.isDiskBusy, !self.websites.holdsTheApp else {
                             self.updateRetry.deferred()
                             return false
                         }
@@ -1678,7 +1718,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             enforceSpaceLimit()
         }
         // Before the recovery copy: the updated app makes its own copy after relaunching.
-        updateRetry.observe(busy: isDiskBusy, pending: uiState.updateAvailable,
+        updateRetry.observe(busy: isDiskBusy || websites.holdsTheApp, pending: uiState.updateAvailable,
                             allowed: (AutoUpdater.autoInstall || updateRequestedByHand) && AutoUpdater.isInstalledCopy,
                             rejected: rejectedUpdate)
         if let completed = uiState.status?.lastCompleted, !completed.isEmpty,
@@ -1689,6 +1729,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         releaseIdleNAS()
         catchUpNASBackup()
         resumeCleanupIfNeeded()
+        // Last: a backup or a cleanup that starts now comes before a website.
+        websites.poll(isMacIdle: !uiState.isRunning && !isDiskBusy && !uiState.isUpdating)
     }
 
     /// More than one scheduled interval plus 2 hours since the last complete backup.

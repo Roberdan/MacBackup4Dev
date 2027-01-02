@@ -59,6 +59,7 @@ enum CLIHandler {
             case "export-database": try runExportDatabase(subArgs: subArgs, configPath: configPath)
             case "undo": try runUndo(subArgs: subArgs)
             case "new-mac": try runNewMac(subArgs: subArgs, configPath: configPath)
+            case "website": try runWebsite(subArgs: subArgs, configPath: configPath, home: home)
             case "relaunch-test":
                 MainActor.assumeIsolated { relaunchTest() }
             case "render-restore":
@@ -77,6 +78,9 @@ enum CLIHandler {
             case "render-destination":
                 let dir = subArgs.first ?? FileManager.default.temporaryDirectory.path
                 try MainActor.assumeIsolated { try renderDestination(to: dir) }
+            case "render-websites":
+                let dir = subArgs.first ?? FileManager.default.temporaryDirectory.path
+                try MainActor.assumeIsolated { try renderWebsites(to: dir) }
             default:
                 printError("Unknown command: \(command)")
                 printUsage()
@@ -144,6 +148,29 @@ enum CLIHandler {
                                         Ripristino guidato di un Mac nuovo
           new-mac --stage app [--apps <id>,<id> | --all-apps] [--yes]
                                         Ripristina le app salvate, senza sovrascrivere o avviarle
+
+        Siti web pubblici (sola lettura, senza credenziali):
+          website add <url> [--name NOME]       Aggiunge un sito, senza contattarlo
+          website list                          Siti configurati
+          website remove NOME [--delete-archive --yes]
+                                        Toglie il sito; la copia resta, se non si chiede di eliminarla
+          website backup [NOME] [--resume | --restart] [--rate N] [--only PERCORSO] [--max-pages N]
+                         [--no-screenshots] [--scheduled]
+                                        Copia il sito (N richieste al secondo, al massimo 2), poi fotografa
+                                        le pagine nuove o cambiate, senza rete
+          website status [NOME]                 Ultima copia, avvisi, copia in corso
+          website verify [NOME] [--snapshot S]  Confronta i file con l'elenco della copia
+          website accept-drop NOME              Accetta una copia con molte pagine in meno
+          website diff NOME --from S --to S     Pagine cambiate fra due snapshot
+          website schedule on|off|show          Copia automatica (solo con l'alimentatore)
+          website import-panel <cartella> --site NOME [--confirm-unencrypted]
+                                        Aggiunge alla copia le impostazioni del pannello raccolte a mano,
+                                        senza password né risposte ai moduli
+          website export [NOME] [--page PERCORSO | --section PERCORSO | --all] [--snapshot S] [--wxr]
+                         --to CARTELLA  Prepara una cartella per ricostruire il sito, o una parte
+          website preview [NOME] [--snapshot S]
+                                        Mostra la copia nel browser, solo su questo Mac (Ctrl-C per chiudere)
+
           version         Show version
           help            Show this help
         """)
@@ -444,7 +471,7 @@ enum CLIHandler {
     }
 
     /// Ctrl-C or SIGTERM: stop between two files instead of dying in the middle.
-    private static func stopOnSignals() -> (flag: StopFlag, sources: [DispatchSourceSignal]) {
+    static func stopOnSignals() -> (flag: StopFlag, sources: [DispatchSourceSignal]) {
         let flag = StopFlag()
         let sources = [SIGINT, SIGTERM].map { number -> DispatchSourceSignal in
             signal(number, SIG_IGN)

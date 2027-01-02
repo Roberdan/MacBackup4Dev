@@ -171,6 +171,9 @@ extension CLIHandler {
             state.loginItemStatus = status
             report("avvio al login (\(label))")
         }
+        state.websitesLine = "Siti web: «example-com» richiede attenzione"
+        report("un sito richiede attenzione")
+        state.websitesLine = nil
         state.loginItemError = "macOS non ha applicato la modifica. Riprova da Avvio al login."
         report("avvio al login (errore recuperabile)")
         popover.close()
