@@ -2,7 +2,13 @@
 
 ## [Unreleased]
 
+## [4.8.0] - 2027-01-02
+
 ### Added
+- **Copies of public websites ("Siti web").** A new window in the menu keeps a read-only copy of one or
+  more public sites (any site; Squarespace gives richer data): pages, files, offline pictures of each page,
+  weekly on wall power, saved by the Mac backup. It can import panel settings collected by hand and export
+  a folder to rebuild a page, a section or the whole site. It only reads: `GET`/`HEAD`, no login, no forms.
 - **Backups take less space and write less to the disk or NAS.** New copies in the encrypted store are
   compressed by the file system while they are read, and still open as normal files. `[performance] compress = false` turns it off. `measure-compression
   <folder>` shows the gain on your files.
