@@ -74,6 +74,13 @@ struct SquarespaceAdapter: WebsiteAdapter {
     // MARK: - Blocks
 
     func isBlock(_ tag: WebsiteHTML.Tag) -> Bool { tag.has("sqs-block", in: "class") }
+    /// Names of the 7.0 templates. The general ones (`preFooter`, `footerBlocksTop`, `sidebar`) are known already.
+    func region(_ tag: WebsiteHTML.Tag) -> WebsiteBlock.Region? {
+        let names = [tag["id"]].compactMap { $0 } + Self.classes(tag)
+        return names.contains { Self.bannerNames.contains($0.lowercased()) } ? .banner : nil
+    }
+    private static let bannerNames: Set<String> = ["promotedgallerywrapper", "promoted-gallery-wrapper", "banner-thumbnail-wrapper", "intro", "page-banner-wrapper"]
+
     func isMenuFolder(_ tag: WebsiteHTML.Tag) -> Bool {
         tag.has("folder", in: "class") || tag.has("header-nav-item--folder", in: "class")
     }
@@ -82,6 +89,7 @@ struct SquarespaceAdapter: WebsiteAdapter {
         let html = source.html
         let areas = Self.gridAreas(html.styles)
         var reader = WebsiteBlockReader(html: html, base: source.base)
+        reader.platformRegion = region
         reader.imageKey = { self.downloads(for: $0)[0].absolute }
         // 7.1 sections made of items (lists, galleries) publish their content as data.
         func isDataSection(_ node: Int) -> Bool { html.tag(node)?["data-current-context"] != nil }
@@ -128,6 +136,7 @@ struct SquarespaceAdapter: WebsiteAdapter {
                 block.settingsKnown = true
             }
         }
+        addVideo(to: &block, range, html, source.base)
         // Outside a `<figure>` the caption is marked by its class.
         if block.images.count == 1, block.images[0].caption == nil,
            let caption = html.first(in: range, where: { $0.has("image-caption", in: "class") || $0.has("image-caption-wrapper", in: "class") }) {
@@ -135,6 +144,32 @@ struct SquarespaceAdapter: WebsiteAdapter {
             block.images[0].caption = text.isEmpty ? nil : text
         }
         return block
+    }
+
+    /// The player waits in `data-html`, the address and the title are in the settings of the block when they are public.
+    private func addVideo(to block: inout WebsiteBlock, _ range: Range<Int>, _ html: WebsiteHTML, _ base: WebsiteURL) {
+        var video = block.videos?.first
+        for text in range.lazy.compactMap({ html.tag($0)?["data-html"] }) where video == nil {
+            let player = WebsiteHTML(fragment: text)
+            video = player.all.lazy.compactMap { WebsiteBlock.video($0, player, base: base) }.first
+        }
+        let settings = block.settings
+        if block.type == "video", let url = settings["url"].string.flatMap(base.resolve) {
+            let player = video?.url
+            video = video ?? .init(provider: WebsiteBlock.videoService(url), url: url.absolute)
+            video!.url = url.absolute
+            video!.player = player == url.absolute ? nil : player
+        }
+        guard var video else { return }
+        func text(_ key: String) -> String? { settings[key].string.flatMap { $0.isEmpty ? nil : $0 } }
+        video.title = text("title") ?? video.title
+        video.provider = text("providerName") ?? video.provider
+        if video.poster == nil {
+            // The cover chosen by the author is an image of the block; the one of the service is in the settings.
+            video.poster = block.type == "video" ? block.images.first : nil
+            if video.poster == nil, let url = text("thumbnailUrl").flatMap(base.resolve) { video.poster = .init(url: url.secured.absolute) }
+        }
+        block.videos = [video] + (block.videos ?? []).dropFirst()
     }
 
     private func section(_ node: Int, _ reader: WebsiteBlockReader, _ html: WebsiteHTML) -> WebsiteBlock {
@@ -244,15 +279,19 @@ struct SquarespaceAdapter: WebsiteAdapter {
                                     url: collection["fullUrl"].string.flatMap(source.url.resolve)?.absolute)
         }
 
+        let isItem = json.map { !$0["item"].isNull } ?? (!context["item"].isNull || classes.contains("view-item"))
         if let json {
+            page.previous = link(json["pagination"]["prevItem"], source)
+            page.next = link(json["pagination"]["nextItem"], source)
             readItem(json, &page, source)
         } else {
             let reason = source.missing[Self.json] ?? .unreadable
             page.addUnknown("raw.json", reason)
             page.itemTitle = context["item"]["title"].string
+            if isItem { page.readItemLinks(source, isBlock: isBlock) }
             page.addUnknown(reason, unless: ["collection.type": type != nil, "updated": page.updated != nil, "seo": false])
             // Whether the page is an item is said by the page itself.
-            if !context["item"].isNull || classes.contains("view-item") {
+            if isItem {
                 page.addUnknown(reason, unless: [
                     "published": page.published != nil, "author": page.author != nil, "tags": page.tags != nil,
                     "categories": page.categories != nil, "excerpt": page.excerpt != nil, "featuredImage": page.featuredImage != nil,
@@ -260,6 +299,10 @@ struct SquarespaceAdapter: WebsiteAdapter {
             }
         }
         page.addUnknownBlockSettings()
+    }
+
+    private func link(_ value: WebsiteJSONValue, _ source: WebsitePageSource) -> WebsiteBlock.Link? {
+        value["fullUrl"].string.flatMap(source.url.resolve).map { .init(text: value["title"].string ?? "", url: $0.absolute) }
     }
 
     private func readItem(_ json: WebsiteJSONValue, _ page: inout WebsitePageDetails, _ source: WebsitePageSource) {
@@ -283,6 +326,7 @@ struct SquarespaceAdapter: WebsiteAdapter {
         page.tags = item["tags"].strings ?? page.tags
         page.categories = item["categories"].strings ?? page.categories
         page.excerpt = markdown(item["excerpt"]) ?? page.excerpt
+        page.readItemLinks(source, isBlock: isBlock)
         // Without a picture the address stops at the folder.
         if let address = item["assetUrl"].string, let url = source.base.resolve(address)?.secured, !url.path.hasSuffix("/") {
             var image = WebsiteBlock.Image(url: url.absolute)

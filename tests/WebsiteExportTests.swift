@@ -5,8 +5,9 @@ import Foundation
 /// After the copy nobody may ask the server anything.
 final class WebsiteExportTests {
     private struct Camera: WebsiteCamera {
-        func shoot(_ page: URL, on screen: WebsiteScreen, isCancelled: @escaping () -> Bool) throws -> WebsiteShot {
-            WebsiteShot(data: Data("picture \(screen)".utf8), width: Int(screen.size.width), height: 3000)
+        func shoot(_ page: URL, on screen: WebsiteScreen, probe: WebsiteProbe?, isCancelled: @escaping () -> Bool) throws -> WebsiteShot {
+            let layout = WebsitePageLayout.Screen(width: Int(screen.size.width), height: 3000)
+            return WebsiteShot(data: Data("picture \(screen)".utf8), width: Int(screen.size.width), height: 3000, layout: layout)
         }
     }
 

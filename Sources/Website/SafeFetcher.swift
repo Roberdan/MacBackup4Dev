@@ -53,6 +53,8 @@ final class SafeFetcher {
 
     /// Hosts (with the port, when unusual) that may be asked.
     var hosts: Set<String>
+    /// One more, while a single file is asked that the site keeps elsewhere (a font, the cover of a video).
+    var guest: String?
     /// Seconds between the start of two requests.
     var interval: TimeInterval
     private(set) var received: Int64
@@ -157,7 +159,7 @@ final class SafeFetcher {
 
     private func checked(_ address: WebsiteURL) throws -> URL {
         guard address.absolute.hasPrefix("https://") else { throw Failure.refused("\(address.absolute) non è https") }
-        guard hosts.contains(address.authority) else { throw Failure.refused("\(address.authority) non fa parte del sito") }
+        guard hosts.contains(address.authority) || guest == address.authority else { throw Failure.refused("\(address.authority) non fa parte del sito") }
         guard !Self.isForbidden(address) else { throw Failure.refused("\(address.path) è riservato") }
         // Two readings of one address must agree on who is asked.
         guard let url = URL(string: address.absolute), url.host?.lowercased() == address.host, url.user == nil else {

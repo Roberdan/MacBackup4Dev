@@ -9,7 +9,9 @@ enum WebsiteLayout {
     static let manifest = "manifest.json"
     static let progress = ".progress.json"
     static let rawHTML = "raw.html.txt"
-    static let pageFiles = Set([rawHTML, "raw.json.txt", "page.json"] + WebsiteScreen.allCases.flatMap { [$0.file, $0.oldFile] })
+    /// The rules of the site's style sheets that a page needs. In here it leads to `assets/` of the copy.
+    static let pageStyles = "page.css"
+    static let pageFiles = Set([rawHTML, "raw.json.txt", "page.json", pageStyles] + WebsiteScreen.allCases.flatMap { [$0.file, $0.oldFile] })
     static let siteFiles: Set<String> = ["robots.txt.txt", "navigation.json", "redirects.json",
                                          "languages.json", "settings.json", "code.json"]
 

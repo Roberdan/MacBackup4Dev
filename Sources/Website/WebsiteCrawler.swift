@@ -135,6 +135,8 @@ final class WebsiteCrawler {
     /// A longer wait is not worth a process standing still.
     private static let maxWait: TimeInterval = 3600
     private static let maxFailuresInARow = 5
+    /// A font or the cover of a video, from a host that is not the site's.
+    private static let maxGuestBytes: Int64 = 20 << 20
     private static let maxFilesPerPage = 5000
     private static let requestsBetweenSaves = 25
 
@@ -158,6 +160,8 @@ final class WebsiteCrawler {
     /// What was collected has been thrown away: nothing to save.
     private var isAbandoned = false
     private var screenshots: WebsiteScreenshots.Counts?
+    /// By hash of the style sheet, which is on most pages.
+    private var fontFaces: [String: [WebsiteFontFace]] = [:]
 
     private init(_ site: WebsiteSite, _ archive: WebsiteArchive, _ options: Options, _ environment: Environment) throws {
         guard let home = WebsiteURL(site.url.absoluteString) else { throw WebsiteSiteError.invalidURL(site.url.absoluteString) }
@@ -477,7 +481,10 @@ final class WebsiteCrawler {
         let files = references.links.map(\.secured).filter { isOwn($0) && Self.isFile($0) }
         // Pictures named only in the data of the platform are part of the page too.
         let images = (details.blocks.flatMap(\.images) + [details.featuredImage].compactMap { $0 }).compactMap { WebsiteURL($0.url) }
-        let saved = try saveAssets(references.resources.map(\.secured) + images, files: files, page: url.id, embeds: &embeds)
+        let posters = details.blocks.flatMap { $0.videos ?? [] }.compactMap { $0.poster.flatMap { WebsiteURL($0.url) } }
+        let faces = html.styles.flatMap(WebsiteFontFace.read).map { (face: $0, base: references.base) }
+        let guests = Set(posters.filter(WebsiteBlock.isPlainImage) + faces.flatMap { face in face.face.addresses.compactMap(face.base.resolve).map(\.secured).filter(Self.isFont) })
+        let saved = try saveAssets(references.resources.map(\.secured) + images + posters, files: files, page: url.id, guests: guests, embeds: &embeds)
         details.embeds = embeds.sorted()
         details.assets = saved.sorted { $0.key < $1.key }.map { .init(url: $0.key, sha256: $0.value) }
         for block in details.blocks.indices {
@@ -487,7 +494,11 @@ final class WebsiteCrawler {
                     staging.progress.assets[sha256]?.add(urls: [], uses: [.init(page: url.id, block: id)])
                 }
             }
+            for video in (details.blocks[block].videos ?? []).indices where details.blocks[block].videos?[video].poster != nil {
+                try complete(&details.blocks[block].videos![video].poster!, from: saved)
+            }
         }
+        details.fonts = WebsiteFont.declared(try faces + fontFaces(details.assets)) { saved[$0.absolute] ?? nil }
         if var image = details.featuredImage {
             try complete(&image, from: saved)
             details.featuredImage = image
@@ -567,12 +578,13 @@ final class WebsiteCrawler {
     // MARK: - Files
 
     /// Downloads what a page uses, and what its style sheets use. Returns address → hash.
-    private func saveAssets(_ resources: [WebsiteURL], files: [WebsiteURL], page: String,
+    /// `guests`: addresses of others that are asked all the same, because without them the page looks different.
+    private func saveAssets(_ resources: [WebsiteURL], files: [WebsiteURL], page: String, guests: Set<WebsiteURL>,
                             embeds: inout Set<String>) throws -> [String: String?] {
         var result: [String: String?] = [:]
         var queue = resources + files
         let linked = Set(files)
-        var next = 0
+        var guests = guests, next = 0
         while next < queue.count {
             let url = queue[next]
             next += 1
@@ -582,20 +594,23 @@ final class WebsiteCrawler {
                 break
             }
             guard !result.keys.contains(url.absolute), !embeds.contains(url.absolute), !SafeFetcher.isForbidden(url) else { continue }
-            guard isOwn(url) else {
+            let isGuest = !isOwn(url)
+            guard !isGuest || guests.contains(url) else {
                 embeds.insert(url.absolute)
                 continue
             }
             // The sizes of one image share the first address, so they are one download.
             let choices = adapter.downloads(for: url), key = choices[0].absolute
-            let asset = try staging.progress.crawl.assets[key] ?? download(choices, page: page, isLink: linked.contains(url))
+            let asset = try staging.progress.crawl.assets[key] ?? download(choices, page: page, isLink: linked.contains(url), isGuest: isGuest)
             staging.progress.crawl.assets[key] = asset
             let use = WebsiteAsset.Use(page: page)
             if let sha256 = asset.sha256, staging.progress.assets[sha256]?.uses.contains(use) == false {
                 staging.progress.assets[sha256]?.add(urls: [], uses: [use])
             }
             result[url.absolute] = .some(asset.sha256)
-            queue += asset.children.compactMap { WebsiteURL($0) }
+            let children = asset.children.compactMap { WebsiteURL($0) }
+            guests.formUnion(children.filter(Self.isFont))
+            queue += children
             try saveNowAndThen()
         }
         return result
@@ -603,11 +618,11 @@ final class WebsiteCrawler {
 
     /// The first address that gives a file. The copy we already have of a better one is preferred to a
     /// worse one of today.
-    private func download(_ choices: [WebsiteURL], page: String, isLink: Bool) throws -> WebsiteCrawlState.Asset {
+    private func download(_ choices: [WebsiteURL], page: String, isLink: Bool, isGuest: Bool) throws -> WebsiteCrawlState.Asset {
         var problem: (url: WebsiteURL, reason: String)?
         for url in choices {
             do {
-                let asset = try download(url, page: page, isLink: isLink)
+                let asset = try isGuest ? downloadGuest(url, page: page) : download(url, page: page, isLink: isLink)
                 if problem != nil { warn("Alcune immagini non si possono avere in originale: è scritto in ogni pagina quali") }
                 return asset
             } catch let error as Unavailable {
@@ -621,6 +636,55 @@ final class WebsiteCrawler {
         }
         if let problem { fail(problem.url, problem.reason) }
         return .init(sha256: nil)
+    }
+
+    /// One file of somebody else: same checks, pace and robots.txt as the site's own, and it must be what its
+    /// name says. Nothing it may refer to is followed.
+    private func downloadGuest(_ url: WebsiteURL, page: String) throws -> WebsiteCrawlState.Asset {
+        fetcher.guest = url.authority
+        defer { fetcher.guest = nil }
+        func ask() throws -> Fetched { try follow(url, within: [url.authority], maxBytes: Self.maxGuestBytes) }
+        let fetched: Fetched
+        do { fetched = try ask() } catch let error as Unavailable where error.isTransient { fetched = try ask() }
+        let asset: WebsiteAsset
+        switch fetched {
+        case .status(let code): throw Unavailable(reason: "risposta \(code)")
+        case .redirect(let target, _, _): throw Unavailable(reason: "rinvio a \(target.absolute)")
+        case .unchanged(let known, let final):
+            guard let old = try staging.reuseAsset(at: known.path, url: url.absolute, use: .init(page: page)) else {
+                throw Unavailable(reason: "file della copia precedente non leggibile")
+            }
+            remember(final, known.contentType, known.validator, as: old.path)
+            asset = old
+        case .content(let response, let file, let final):
+            defer { try? FileManager.default.removeItem(at: file) }
+            let start = try Self.start(of: file, count: 1 << 20)
+            guard Self.isFont(url) ? WebsiteFontFace.isFont(start) : WebsiteImageSize.read(start) != nil else {
+                throw Unavailable(reason: Self.isFont(url) ? "non è un font" : "non è un'immagine")
+            }
+            let type = Self.mediaType(response.contentType), ext = Self.pathExtension(url)
+            let isNamed = type.hasPrefix("font/") || type.hasPrefix("image/")
+            let kind = Self.isFont(url) ? "font/" + ext : "image/" + (ext == "jpg" ? "jpeg" : ext)
+            asset = try staging.storeAsset(fileAt: file, url: url.absolute, contentType: isNamed ? type : kind,
+                                           ext: ext, use: .init(page: page))
+            remember(final, response.contentType, response.validator, as: asset.path)
+        }
+        return .init(sha256: asset.sha256, from: url.absolute)
+    }
+
+    private static func isFont(_ url: WebsiteURL) -> Bool { WebsiteFontFace.extensions.contains(pathExtension(url)) }
+
+    /// The fonts the style sheets of a page declare.
+    private func fontFaces(_ files: [WebsitePageDetails.Asset]) throws -> [(face: WebsiteFontFace, base: WebsiteURL)] {
+        var found: [(face: WebsiteFontFace, base: WebsiteURL)] = []
+        for file in files {
+            guard let sha256 = file.sha256, let asset = staging.progress.assets[sha256], asset.ext == "css", asset.size <= Self.maxPageBytes,
+                  let base = WebsiteURL(file.url) else { continue }
+            let faces = try fontFaces[sha256] ?? WebsiteFontFace.read(String(decoding: staging.read(asset.path), as: UTF8.self))
+            fontFaces[sha256] = faces
+            found += faces.map { (face: $0, base: base) }
+        }
+        return found
     }
 
     private func download(_ url: WebsiteURL, page: String, isLink: Bool) throws -> WebsiteCrawlState.Asset {

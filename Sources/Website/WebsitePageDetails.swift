@@ -33,6 +33,8 @@ struct WebsiteUnknown: Codable, Hashable {
 struct WebsitePageDetails: Codable, Equatable {
     /// `sha256` leads to the file in `assets.json`; nil when it could not be had.
     struct Asset: Codable, Equatable { var url: String; var sha256: String? }
+    /// What the style sheets of a site may ask of `<html>` and `<body>`, as the server sent them.
+    struct Element: Codable, Equatable { var id: String?; var classes: [String] }
     struct Collection: Codable, Equatable { var id: String?; var type: String?; var title: String?; var url: String? }
 
     var version = 1
@@ -40,6 +42,8 @@ struct WebsitePageDetails: Codable, Equatable {
     var slug: String
     /// As declared by the server: how to read the letters of `raw.html.txt`.
     var contentType: String?
+    var html: Element?
+    var body: Element?
     var title: String
     /// The title of the article or product, when the platform keeps it apart.
     var itemTitle: String?
@@ -51,6 +55,9 @@ struct WebsitePageDetails: Codable, Equatable {
     /// Nil is "not told"; empty is "it has none".
     var tags: [String]?
     var categories: [String]?
+    /// The articles before and after this one, as the page links them.
+    var previous: WebsiteBlock.Link?
+    var next: WebsiteBlock.Link?
     /// In Markdown.
     var excerpt: String?
     var featuredImage: WebsiteBlock.Image?
@@ -71,6 +78,10 @@ struct WebsitePageDetails: Codable, Equatable {
     var embeds: [String] = []
     var assets: [Asset] = []
     var scripts: [WebsiteScript] = []
+    /// Nil in copies made before they were looked for, like `layout`.
+    var fonts: [WebsiteFont]?
+    /// Measured while its pictures were taken.
+    var layout: WebsitePageLayout?
     var warnings: [String] = []
     /// How its pictures were taken.
     var screenshots: WebsiteScreenshots.Record?
@@ -81,6 +92,10 @@ struct WebsitePageDetails: Codable, Equatable {
         self.url = url.absolute
         slug = Self.slug(url)
         title = html.title
+        func element(_ name: String) -> Element? {
+            html.tags.first { $0.name == name }.map { .init(id: $0["id"], classes: $0["class"]?.split(whereSeparator: \.isWhitespace).map(String.init) ?? []) }
+        }
+        (self.html, body) = (element("html"), element("body"))
         language = html.tags.first { $0.name == "html" }?["lang"]
         canonical = references.canonical?.absolute
         alternates = references.alternates
@@ -204,6 +219,8 @@ struct WebsiteBlock: Codable, Equatable {
         var submit: String?
     }
 
+    enum Region: String, Codable { case header, banner, content, preFooter = "pre-footer", footer, sidebar }
+
     struct Position: Codable, Equatable {
         /// Row and column from 0; `span` as the platform counts it.
         struct Cell: Codable, Equatable { var row: Int; var column: Int; var span: Int? }
@@ -218,6 +235,16 @@ struct WebsiteBlock: Codable, Equatable {
     var id: String?
     var type: String
     var typeCode: String?
+    /// Nil only in copies made before it was looked for, like `isHidden`.
+    var region: Region?
+    /// A visitor does not see it, at least until a script shows it.
+    var isHidden: Bool?
+    /// The attribute, style or class that says so, of the block or of an element around it.
+    var hiddenBy: String?
+    /// For a block that only the drawing of the page showed to be hidden: a closed tab, a menu.
+    static let notDrawn = "not drawn"
+    /// Its element, counted from the top of `raw.html.txt`. Nil for loose text.
+    var node: Int?
     var position: Position?
     var html: String
     var markdown: String
@@ -225,6 +252,7 @@ struct WebsiteBlock: Codable, Equatable {
     var buttons: [Link] = []
     var images: [Image] = []
     var embeds: [String] = []
+    var videos: [Video]?
     var form: Form?
     /// `null` with `settingsKnown` false: the page does not publish them.
     var settings = WebsiteJSONValue.null

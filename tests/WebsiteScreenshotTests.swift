@@ -16,20 +16,21 @@ final class WebsiteScreenshotTests {
         var stopAfter = Int.max
         var isCut = false
 
-        func shoot(_ page: URL, on screen: WebsiteScreen, isCancelled: @escaping () -> Bool) throws -> WebsiteShot {
+        func shoot(_ page: URL, on screen: WebsiteScreen, probe: WebsiteProbe?, isCancelled: @escaping () -> Bool) throws -> WebsiteShot {
             let html = try String(contentsOf: page, encoding: .utf8)
             let name = html.range(of: "(?<=<title>)[^<]*", options: .regularExpression).map { String(html[$0]) } ?? "blank"
             asked.append("\(name) \(screen)")
             if asked.count >= stopAfter { isStopped = true }
             if broken.contains(where: { html.contains($0) || $0.isEmpty }) { throw WebsiteCameraError.timedOut }
-            return WebsiteShot(data: Data("\(html.count) \(screen)".utf8), width: 1, height: 1, isCut: isCut)
+            return WebsiteShot(data: Data("\(html.count) \(screen)".utf8), width: 1, height: 1, isCut: isCut,
+                               layout: .init(width: 1, height: 1), styles: screen == .desktop ? "\(html.count)" : nil)
         }
     }
 
     private func withBench(_ body: (Bench) throws -> Void) throws { try WebsiteCrawlerTests().withBench(body) }
 
     /// WebKit keeps a list of trackers in the home folder: here, a temporary one.
-    private func withWebKit(_ body: () throws -> Void) throws {
+    func withWebKit(_ body: () throws -> Void) throws {
         guard CGSessionCopyCurrentDictionary() != nil else {
             print("  SKIP WebKit screenshots: no window server in this session")
             return

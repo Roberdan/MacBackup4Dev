@@ -7,6 +7,8 @@ struct WebsiteBlockReader {
     let base: WebsiteURL
     var isPlatformBlock: (Int) -> Bool = { _ in false }
     var platformBlock: (Int) -> WebsiteBlock? = { _ in nil }
+    /// The parts of a page by the names only the platform uses.
+    var platformRegion: (WebsiteHTML.Tag) -> WebsiteBlock.Region? = { _ in nil }
     /// Addresses of one image in several sizes give the same key.
     var imageKey: (WebsiteURL) -> String = { $0.absolute }
 
@@ -33,16 +35,21 @@ struct WebsiteBlockReader {
         let isWholePage = root.map { html.tag($0)?.name == "body" } ?? true
         let range = root.map { ($0 + 1)..<html.nodes[$0].end } ?? html.all
         let holdsBlocks = self.holdsBlocks(range)
+        let placement = WebsitePlacement(html, platform: platformRegion)
         var found: [WebsiteBlock] = []
         /// Text and inline elements side by side are one block.
         var run: Range<Int>?
         func endRun() {
-            if let nodes = run { add(block("text", nodes)) }
+            if let nodes = run { add(block("text", nodes), nodes.lowerBound, element: onlyElement(nodes)) }
             run = nil
         }
-        func add(_ block: WebsiteBlock) {
+        func add(_ block: WebsiteBlock, _ node: Int, element: Int?, isPlatform: Bool = false) {
             let hasContent = !block.markdown.isEmpty || !block.images.isEmpty || !block.embeds.isEmpty || block.form != nil
-            if hasContent || ["video", "audio"].contains(block.type) { found.append(block) }
+            guard isPlatform || hasContent || ["video", "audio"].contains(block.type) else { return }
+            var block = block
+            let place = placement.place(node)
+            (block.node, block.region, block.isHidden, block.hiddenBy) = (element, place.region, place.hiddenBy != nil, place.hiddenBy)
+            found.append(block)
         }
         var node = range.lowerBound
         while node < range.upperBound {
@@ -58,18 +65,18 @@ struct WebsiteBlockReader {
                 node = end
             } else if isPlatformBlock(node), let block = platformBlock(node) {
                 endRun()
-                found.append(block)
+                add(block, node, element: node, isPlatform: true)
                 node = end
             } else if let type = Self.units[tag.name] {
                 endRun()
-                add(block(type, node..<end))
+                add(block(type, node..<end), node, element: node)
                 node = end
             } else if holdsBlocks[node - range.lowerBound] {
                 endRun()
                 node += 1
             } else if WebsiteHTML.blockElements.contains(tag.name) {
                 endRun()
-                add(block("text", node..<end))
+                add(block("text", node..<end), node, element: node)
                 node = end
             } else {
                 if run.map({ html.nodes[$0.lowerBound].parent == html.nodes[node].parent }) != true { endRun() }
@@ -78,6 +85,20 @@ struct WebsiteBlockReader {
             }
         }
         endRun()
+        return found
+    }
+
+    /// The element that is a whole run: loose text has none to be measured.
+    private func onlyElement(_ nodes: Range<Int>) -> Int? {
+        var found: Int?, node = nodes.lowerBound
+        while node < nodes.upperBound {
+            if let tag = html.tag(node) {
+                // In a page without `<body>` the title is among the text, and is drawn nowhere.
+                guard found == nil, tag.name != "title" else { return nil }
+                found = node
+            } else if html.text(node).contains(where: { !$0.isWhitespace }) { return nil }
+            node = html.nodes[node].end
+        }
         return found
     }
 
@@ -100,6 +121,9 @@ struct WebsiteBlockReader {
                                  markdown: WebsiteMarkdown.text(html, nodes, base: base))
         for node in nodes {
             guard let tag = html.tag(node) else { continue }
+            if let video = WebsiteBlock.video(node, html, base: base), block.videos?.contains(where: { $0.url == video.url }) != true {
+                block.videos = (block.videos ?? []) + [video]
+            }
             switch tag.name {
             case "a":
                 guard let target = WebsiteMarkdown.target(tag["href"], base) else { continue }

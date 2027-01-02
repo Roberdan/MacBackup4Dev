@@ -7,6 +7,8 @@ struct WebsiteRenderCopy {
     let leftOut: Set<String>
     /// Videos and sounds are not drawn: some formats make the player go and ask for more by itself.
     let hasMedia: Bool
+    /// What the addresses of the page started from.
+    let base: String
 
     static let policy = "default-src file: data: blob: 'unsafe-inline' 'unsafe-eval'; object-src 'none'; form-action 'none'; base-uri 'none'"
 
@@ -17,7 +19,8 @@ struct WebsiteRenderCopy {
                       to folder: URL) throws -> (index: URL, copy: WebsiteRenderCopy) {
         guard let url = WebsiteURL(page.url) else { throw WebsiteArchiveError.invalidPage(page.url) }
         var local: [String: String] = [:]
-        let rewriter = WebsitePageRewriter(page, html, base: WebsiteReferences(html, base: url).base, assets: assets, use: .picture) { rewriter, asset, url, _ in
+        let base = WebsiteReferences(html, base: url).base
+        let rewriter = WebsitePageRewriter(page, html, base: base, assets: assets, use: .picture) { rewriter, asset, url, _ in
             if let done = local[asset.sha256] { return done }
             let ext = WebsitePageRewriter.fileExtension(asset)
             let copy = folder.appendingPathComponent("\(asset.sha256).\(ext)"), original = archive.appendingPathComponent(asset.path)
@@ -31,8 +34,8 @@ struct WebsiteRenderCopy {
             return copy.absoluteString
         }
         let index = folder.appendingPathComponent("index.html")
-        let head = "<meta http-equiv=\"Content-Security-Policy\" content=\"\(policy)\"><style>::-webkit-scrollbar { display: none }</style>"
-        try Data(rewriter.page(head: head).utf8).write(to: index)
-        return (index, WebsiteRenderCopy(leftOut: rewriter.leftOut, hasMedia: rewriter.hasMedia))
+        let head = "<meta http-equiv=\"Content-Security-Policy\" content=\"\(policy)\"><style \(WebsitePageRewriter.mark)>::-webkit-scrollbar { display: none }</style>"
+        try Data(rewriter.page(head: head, marking: Set(page.blocks.compactMap(\.node))).utf8).write(to: index)
+        return (index, WebsiteRenderCopy(leftOut: rewriter.leftOut, hasMedia: rewriter.hasMedia, base: base.absolute))
     }
 }

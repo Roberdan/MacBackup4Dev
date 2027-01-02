@@ -12,6 +12,10 @@ struct WebsiteShot: Sendable {
     /// Photographed while it was still loading or moving.
     var isUnsettled = false
     var imagesNotLoaded = 0
+    /// Nil when nothing was asked, or the page did not answer.
+    var layout: WebsitePageLayout.Screen?
+    /// The rules this page uses, with the addresses of the copy. Only on the desktop screen.
+    var styles: String?
 }
 
 enum WebsiteScreen: String, CaseIterable {
@@ -41,7 +45,14 @@ enum WebsiteCameraError: LocalizedError, Equatable {
 /// Photographs a copy made by `WebsiteRenderCopy`.
 protocol WebsiteCamera {
     /// `page` is the `index.html` of a folder that holds everything the page may read.
-    func shoot(_ page: URL, on screen: WebsiteScreen, isCancelled: @escaping () -> Bool) throws -> WebsiteShot
+    /// With a probe, the page is measured too.
+    func shoot(_ page: URL, on screen: WebsiteScreen, probe: WebsiteProbe?, isCancelled: @escaping () -> Bool) throws -> WebsiteShot
+}
+
+extension WebsiteCamera {
+    func shoot(_ page: URL, on screen: WebsiteScreen, isCancelled: @escaping () -> Bool) throws -> WebsiteShot {
+        try shoot(page, on: screen, probe: nil, isCancelled: isCancelled)
+    }
 }
 
 /// Draws archived pages in WebKit, with their scripts running and no way out to the network.
@@ -61,6 +72,8 @@ final class WebsiteRenderer: WebsiteCamera {
         var settle: TimeInterval = 8
         /// Of one answer from the page: a script that never ends gives none.
         var answer: TimeInterval = 10
+        /// To measure a page or go through its style sheets.
+        var measure: TimeInterval = 30
         /// A longer page (an endless list) is cut.
         var height = 16_000
         var quality = 0.8
@@ -82,14 +95,14 @@ final class WebsiteRenderer: WebsiteCamera {
         }
     }
 
-    func shoot(_ page: URL, on screen: WebsiteScreen, isCancelled: @escaping () -> Bool) throws -> WebsiteShot {
+    func shoot(_ page: URL, on screen: WebsiteScreen, probe: WebsiteProbe?, isCancelled: @escaping () -> Bool) throws -> WebsiteShot {
         guard Thread.isMainThread else { throw WebsiteCameraError.notOnMainThread }
         return try MainActor.assumeIsolated {
             // The process of a page ends with its view: a script that never stops would keep a processor busy.
             try autoreleasepool {
                 let session = Session(rules: rules, limits: limits, screen: screen, isCancelled: isCancelled)
                 defer { session.close() }
-                return try session.shoot(page)
+                return try session.shoot(page, probe)
             }
         }
     }
@@ -182,7 +195,7 @@ final class WebsiteRenderer: WebsiteCamera {
             view.stopLoading()
         }
 
-        func shoot(_ page: URL) throws -> WebsiteShot {
+        func shoot(_ page: URL, _ probe: WebsiteProbe?) throws -> WebsiteShot {
             self.page = page
             view.loadFileURL(page, allowingReadAccessTo: page.deletingLastPathComponent())
             var shot = WebsiteShot(data: Data(), width: Int(screen.size.width), height: 0)
@@ -196,13 +209,48 @@ final class WebsiteRenderer: WebsiteCamera {
             try walk { _ in _ = try snapshot(width: 72) }
             if try !settle() { shot.isUnsettled = true }
             shot.imagesNotLoaded = Int(try number(Self.imagesNotLoaded))
+            // Before anything of the page is moved for the picture.
+            if let probe { shot.layout = try layout(probe) }
             _ = try ask(Self.unstick)
 
             let full = try height()
             shot.height = min(full, limits.height)
             shot.isCut = full > limits.height
             shot.data = try draw(height: shot.height, scale: max(1, scale))
+            // Last: on a large site it takes longer than everything else, and a failure must not cost the picture.
+            if probe != nil, screen == .desktop {
+                do { shot.styles = try styles(page) } catch let error where error as? WebsiteCameraError != .cancelled {
+                    Log.warn("Website: the style sheets of a page could not be read: \(error.localizedDescription)")
+                }
+            }
             return shot
+        }
+
+        // MARK: Measures
+
+        private func layout(_ probe: WebsiteProbe) throws -> WebsitePageLayout.Screen? {
+            for _ in 0..<20 where try number("document.fonts.status === 'loading' ? 1 : 0") == 1 { try wait(0.1) { false } }
+            let nodes: [Any] = probe.nodes.map { $0.map { $0 as Any } ?? NSNull() }
+            guard let text = try measure(WebsiteProbe.layout, ["nodes": nodes, "items": probe.items, "base": probe.base]) else { return nil }
+            return try? JSONDecoder().decode(WebsitePageLayout.Screen.self, from: Data(text.utf8))
+        }
+
+        /// The copy of a page is a folder: its style sheets are beside it.
+        private func styles(_ page: URL) throws -> String? {
+            let files = try FileManager.default.contentsOfDirectory(at: page.deletingLastPathComponent(), includingPropertiesForKeys: nil)
+            let sheets = Dictionary(files.filter { $0.pathExtension == "css" }.compactMap { file in
+                (try? Data(contentsOf: file)).map { (file.lastPathComponent, String(decoding: $0, as: UTF8.self)) }
+            }, uniquingKeysWith: { first, _ in first })
+            return try measure(WebsiteProbe.styles, ["sheets": sheets, "html": String(decoding: Data(contentsOf: page), as: UTF8.self)])
+        }
+
+        /// Nil when the page gives no answer: it has its picture all the same.
+        private func measure(_ script: String, _ arguments: [String: Any]) throws -> String? {
+            var answer: Result<Any, Error>?
+            view.callAsyncJavaScript(script, arguments: arguments.merging(["mark": WebsitePageRewriter.mark]) { $1 }, in: nil, in: .defaultClient) { answer = $0 }
+            _ = try wait(limits.measure) { answer != nil }
+            if case .failure(let error) = answer { Log.warn("Website: a page could not be measured: \(error)") }
+            return try? answer?.get() as? String
         }
 
         private func draw(height: Int, scale: Double) throws -> Data {

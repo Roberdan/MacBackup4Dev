@@ -63,6 +63,8 @@ protocol WebsiteAdapter {
     func settings(_ source: WebsitePageSource) -> WebsiteSettings
     /// Scripts every site of the platform has.
     func isPlatformCode(_ src: WebsiteURL?, _ code: String) -> Bool
+    /// A part of the page (banner, footer…) by the names only this platform uses.
+    func region(_ tag: WebsiteHTML.Tag) -> WebsiteBlock.Region?
     /// Elements that hold blocks of the author.
     func isBlock(_ tag: WebsiteHTML.Tag) -> Bool
     /// Menu entries that open other entries, besides `<li>`.
@@ -76,13 +78,15 @@ extension WebsiteAdapter {
     func downloads(for file: WebsiteURL) -> [WebsiteURL] { [file] }
     func isRepeatedView(_ page: WebsiteURL) -> Bool { false }
     func blocks(_ source: WebsitePageSource, in root: Int?) -> [WebsiteBlock] {
-        let reader = WebsiteBlockReader(html: source.html, base: source.base)
+        var reader = WebsiteBlockReader(html: source.html, base: source.base)
+        reader.platformRegion = region
         return reader.blocks(in: root ?? reader.root)
     }
     func normalize(_ page: inout WebsitePageDetails, source: WebsitePageSource) {
         if page.featuredImage == nil, let image = page.social["og:image"].flatMap(source.base.resolve) {
             page.featuredImage = .init(url: image.secured.absolute, alt: page.social["og:image:alt"])
         }
+        if page.isArticle { page.readItemLinks(source) }
         page.addUnknown(.missing, unless: [
             "collection": page.collection != nil, "published": page.published != nil, "updated": page.updated != nil,
             "author": page.author != nil, "tags": page.tags != nil, "categories": page.categories != nil,
@@ -92,6 +96,7 @@ extension WebsiteAdapter {
     }
     func settings(_ source: WebsitePageSource) -> WebsiteSettings { WebsiteSettings(adapter: name, source) }
     func isPlatformCode(_ src: WebsiteURL?, _ code: String) -> Bool { false }
+    func region(_ tag: WebsiteHTML.Tag) -> WebsiteBlock.Region? { nil }
     func isBlock(_ tag: WebsiteHTML.Tag) -> Bool { false }
     func isMenuFolder(_ tag: WebsiteHTML.Tag) -> Bool { false }
 }

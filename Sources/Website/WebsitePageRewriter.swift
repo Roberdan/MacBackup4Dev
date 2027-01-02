@@ -10,6 +10,8 @@ final class WebsitePageRewriter {
         /// For a person or an agent, in any browser: no script at all, not even the site's own.
         case reading
     }
+    /// In the copy for the renderer, the number of the elements to be measured.
+    static let mark = "data-macbackup4dev"
     /// The address to write for a file, given the one it had; nil leaves it out.
     typealias Place = (_ rewriter: WebsitePageRewriter, _ asset: WebsiteAsset, _ url: WebsiteURL, _ isInStyleSheet: Bool) throws -> String?
 
@@ -37,7 +39,7 @@ final class WebsitePageRewriter {
     // MARK: - Page
 
     /// The whole page; `head` comes before anything of its own.
-    func page(head: String) throws -> String {
+    func page(head: String, marking marked: Set<Int> = []) throws -> String {
         let start = html.first(in: html.all) { _ in true }.map { html.nodes[$0].outer.lowerBound } ?? 0
         let prologue = html.source(0..<start)
         let doctype = prologue.range(of: "<!doctype[^>]*>", options: [.regularExpression, .caseInsensitive]).map { String(prologue[$0]) } ?? ""
@@ -69,7 +71,10 @@ final class WebsitePageRewriter {
                 }
             default: break
             }
-            out += try startTag(tag, node) ?? html.source(outer.lowerBound..<inner.lowerBound)
+            let written = try startTag(tag, node) ?? html.source(outer.lowerBound..<inner.lowerBound)
+            guard marked.contains(node) else { out += written; continue }
+            let name = written.utf8.index(written.startIndex, offsetBy: tag.name.utf8.count + 1)
+            out += "\(written[..<name]) \(Self.mark)=\"\(node)\"\(written[name...])"
         }
         return out + html.source(cursor..<max(cursor, html.length))
     }

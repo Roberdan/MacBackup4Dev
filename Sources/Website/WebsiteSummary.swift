@@ -119,8 +119,13 @@ struct WebsiteSummary {
             }
         }
         menus.forEach { visit($0.items) }
-        return .init(page: source.url.absolute, menus: menus, order: order,
-                     footer: elements("footer").flatMap { adapter.blocks(source, in: $0) })
+        // The element is of one page; the footer is of them all.
+        let footer = elements("footer").flatMap { adapter.blocks(source, in: $0) }.map { block -> WebsiteBlock in
+            var block = block
+            block.node = nil
+            return block
+        }
+        return .init(page: source.url.absolute, menus: menus, order: order, footer: footer)
     }
 
     /// The first text of an entry is its title; the links after it are what it opens.
